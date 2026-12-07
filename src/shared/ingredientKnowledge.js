@@ -1,12 +1,3 @@
-export const householdMembers = [
-  { name: 'Dad', severe: ['paprika', 'bell peppers'], caution: [] },
-  { name: 'Joe', severe: ['carrots'], caution: ['whole milk', 'dairy', 'lactose'] },
-  { name: 'Mom', severe: [], caution: ['whole milk', 'dairy', 'lactose'] },
-  { name: 'Abigail', severe: [], caution: [] },
-  { name: 'Toby', severe: ['cherries'], caution: [] },
-  { name: 'Natasha', severe: ['peanuts', 'tree nuts', 'legumes', 'chocolate', 'carrots', 'chicken'], caution: [] },
-];
-
 export const ingredientKnowledge = {
   "mama sita's menudo mix": {
     what: 'Filipino menudo seasoning mix',
@@ -172,7 +163,7 @@ export function getIngredientFlags(rawName, extra = {}) {
     matchedKey = candidates[0] || null;
   }
   const entry = matchedKey ? ingredientKnowledge[matchedKey] : null;
-  const members = extra.members || householdMembers;
+  const members = extra.members || [];
 
   const ancestors = (extra.ancestors || []).map((a) => a.toLowerCase());
   const strongKeys = [key, ...ancestors];

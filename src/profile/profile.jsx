@@ -47,7 +47,7 @@ export function Profile({ userName }) {
     fetch('/api/households')
       .then((res) => (res.ok ? res.json() : []))
       .then((data) => setHouseholds(data))
-      .catch(() => {});
+      .catch(() => { });
   }, []);
 
   const [newHouseholdName, setNewHouseholdName] = useState('');
@@ -60,7 +60,7 @@ export function Profile({ userName }) {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(allergens),
-    }).catch(() => {});
+    }).catch(() => { });
   }, [allergens, allergensLoaded]);
 
 
@@ -70,9 +70,71 @@ export function Profile({ userName }) {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(goals),
-    }).catch(() => {});
+    }).catch(() => { });
   }, [goals, goalsLoaded]);
 
+
+  const [foodLog, setFoodLog] = useState([]);
+  const [foodLogLoaded, setFoodLogLoaded] = useState(false);
+
+  useEffect(() => {
+    fetch('/api/my/foodlog')
+      .then((res) => (res.ok ? res.json() : []))
+      .then((data) => {
+        setFoodLog(data);
+        setFoodLogLoaded(true);
+      })
+      .catch(() => setFoodLogLoaded(true));
+  }, []);
+
+  useEffect(() => {
+    if (!foodLogLoaded) return;
+    fetch('/api/my/foodlog', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(foodLog),
+    }).catch(() => { });
+  }, [foodLog, foodLogLoaded]);
+
+  const [foodName, setFoodName] = useState('');
+  const [foodCalories, setFoodCalories] = useState('');
+  const [foodSodium, setFoodSodium] = useState('');
+  const [foodSugar, setFoodSugar] = useState('');
+  const [foodFiber, setFoodFiber] = useState('');
+  const [foodProtein, setFoodProtein] = useState('');
+  const [foodFat, setFoodFat] = useState('');
+
+  function handleAddFood(e) {
+    e.preventDefault();
+    if (!foodName.trim()) return;
+    setFoodLog((prev) => [
+      ...prev,
+      {
+        id: crypto.randomUUID(),
+        name: foodName.trim(),
+        date: new Date().toISOString().slice(0, 10),
+        nutrition: {
+          calories: Number(foodCalories) || 0,
+          sodiumMg: Number(foodSodium) || 0,
+          sugarG: Number(foodSugar) || 0,
+          fiberG: Number(foodFiber) || 0,
+          proteinG: Number(foodProtein) || 0,
+          fatG: Number(foodFat) || 0,
+        },
+      },
+    ]);
+    setFoodName('');
+    setFoodCalories('');
+    setFoodSodium('');
+    setFoodSugar('');
+    setFoodFiber('');
+    setFoodProtein('');
+    setFoodFat('');
+  }
+
+  function handleRemoveFood(id) {
+    setFoodLog((prev) => prev.filter((f) => f.id !== id));
+  }
 
   useEffect(() => {
     localStorage.setItem('households', JSON.stringify(households));
@@ -261,6 +323,69 @@ export function Profile({ userName }) {
           <button type="submit" className="btn-secondary self-start">Save Goal</button>
         </form>
       </section>
+
+      <section className="card flex flex-col gap-4 max-w-md">
+        <h3 className="text-lg font-bold">Food Log</h3>
+        {foodLog.length > 0 && (
+          <ul className="list-disc list-inside">
+            {foodLog.map((f) => (
+              <li key={f.id}>
+                {f.name} ({f.date}) &mdash; {f.nutrition.calories} kcal, {f.nutrition.sodiumMg}mg sodium, {f.nutrition.sugarG}g sugar, {f.nutrition.fiberG}g fiber, {f.nutrition.proteinG}g protein, {f.nutrition.fatG}g fat{' '}
+                <button
+                  type="button"
+                  onClick={() => handleRemoveFood(f.id)}
+                  className="underline bg-transparent border-0 p-0 cursor-pointer text-sm"
+                >
+                  (remove)
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <form className="flex flex-col gap-2" onSubmit={handleAddFood}>
+          <fieldset className="border border-[var(--navy)]/20 rounded p-3 flex flex-col gap-2">
+            <legend className="px-1 font-bold">Log a food you ate</legend>
+            <div className="flex flex-col gap-1">
+              <label htmlFor="food-name">Food</label>
+              <input
+                type="text"
+                id="food-name"
+                name="foodName"
+                placeholder="e.g. Greek yogurt cup"
+                className="form-input"
+                value={foodName}
+                onChange={(e) => setFoodName(e.target.value)}
+              />
+            </div>
+            <div className="flex flex-col gap-1">
+              <label htmlFor="food-calories">Calories (kcal)</label>
+              <input type="number" id="food-calories" name="foodCalories" className="form-input" value={foodCalories} onChange={(e) => setFoodCalories(e.target.value)} />
+            </div>
+            <div className="flex flex-col gap-1">
+              <label htmlFor="food-sodium">Sodium (mg)</label>
+              <input type="number" id="food-sodium" name="foodSodium" className="form-input" value={foodSodium} onChange={(e) => setFoodSodium(e.target.value)} />
+            </div>
+            <div className="flex flex-col gap-1">
+              <label htmlFor="food-sugar">Sugar (g)</label>
+              <input type="number" id="food-sugar" name="foodSugar" className="form-input" value={foodSugar} onChange={(e) => setFoodSugar(e.target.value)} />
+            </div>
+            <div className="flex flex-col gap-1">
+              <label htmlFor="food-fiber">Fiber (g)</label>
+              <input type="number" id="food-fiber" name="foodFiber" className="form-input" value={foodFiber} onChange={(e) => setFoodFiber(e.target.value)} />
+            </div>
+            <div className="flex flex-col gap-1">
+              <label htmlFor="food-protein">Protein (g)</label>
+              <input type="number" id="food-protein" name="foodProtein" className="form-input" value={foodProtein} onChange={(e) => setFoodProtein(e.target.value)} />
+            </div>
+            <div className="flex flex-col gap-1">
+              <label htmlFor="food-fat">Fat (g)</label>
+              <input type="number" id="food-fat" name="foodFat" className="form-input" value={foodFat} onChange={(e) => setFoodFat(e.target.value)} />
+            </div>
+          </fieldset>
+          <button type="submit" className="btn-secondary self-start">Log Food</button>
+        </form>
+      </section>
+
 
       <section className="flex flex-col gap-4">
         <h3 className="text-lg font-bold">My Households</h3>

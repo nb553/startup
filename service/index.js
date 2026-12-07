@@ -46,7 +46,7 @@ apiRouter.post('/auth/login', async (req, res) => {
   if (!req.body.email || !req.body.password) {
     res.status(400).send({ msg: 'Email and password are required' });
     return;
-  } 
+  }
   const user = await DB.getUser(req.body.email);
   if (user) {
     if (await bcrypt.compare(req.body.password, user.password)) {
@@ -111,6 +111,17 @@ apiRouter.put('/my/goals', verifyAuth, async (req, res) => {
   res.send(req.user.goals);
 });
 
+// Get my food log
+apiRouter.get('/my/foodlog', verifyAuth, (req, res) => {
+  res.send(req.user.foodLog || []);
+});
+
+// Replace my food log
+apiRouter.put('/my/foodlog', verifyAuth, async (req, res) => {
+  req.user.foodLog = req.body;
+  await DB.updateUser(req.user);
+  res.send(req.user.foodLog);
+});
 
 apiRouter.get('/food/search', verifyAuth, (req, res) => {
   if (!foodDb) {
@@ -401,7 +412,8 @@ async function createUser(email, password) {
     password: passwordHash,
     token: uuid.v4(),
     allergens: [],
-    goals: []
+    goals: [],
+    foodLog: []
   };
   await DB.addUser(user);
 
