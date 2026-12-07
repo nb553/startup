@@ -116,6 +116,7 @@ export function Lookup({ userName }) {
   const [isScanning, setIsScanning] = useState(false);
   const [isSearching, setIsSearching] = useState(false);
   const [candidates, setCandidates] = useState([]);
+  const [goals, setGoals] = useState([]);
 
   // Flag against the live household, same as the Dashboard: load my
   // first household's members and their profile allergens. If I have
@@ -154,6 +155,17 @@ export function Lookup({ userName }) {
     loadMembers();
   }, []);
 
+  useEffect(() => {
+    async function loadGoals() {
+      try {
+        const res = await fetch('/api/my/goals');
+        if (res.ok) setGoals(await res.json());
+      } catch {
+        // Service unreachable — nutrition shows without goal context.
+      }
+    }
+    loadGoals();
+  }, []);
 
   function findFood(text) {
     const key = text.trim().toLowerCase();
@@ -274,6 +286,23 @@ async function pickCandidate(id) {
   const colourRows = allFlags.filter((f) => f.additive === 'colour');
   const nutrition = result ? result.nutritionPerServing : null;
   const saltG = nutrition ? ((nutrition.sodiumMg * 2.5) / 1000).toFixed(2) : null;
+  const sodiumGoal = goals.find((g) => g.nutrient === 'Sodium (mg)');
+  const calorieGoal = goals.find((g) => g.nutrient === 'Calories (kcal)');
+  const sugarGoal = goals.find((g) => g.nutrient === 'Sugar (g)');
+  const fiberGoal = goals.find((g) => g.nutrient === 'Fiber (g)');
+  const proteinGoal = goals.find((g) => g.nutrient === 'Protein (g)');
+  const fatGoal = goals.find((g) => g.nutrient === 'Fat (g)');
+
+  // " — 20% of JOJO's 2,000mg/day sodium limit", or '' when there
+  // is no goal for that nutrient.
+  function goalText(goal, value, unit) {
+    if (!goal) return '';
+    const pct = Math.round((value / Number(goal.amount)) * 100);
+    const who = userName ? `${userName}'s` : 'your';
+    const amount = Number(goal.amount).toLocaleString('en-US');
+    const kind = goal.goalType === 'Maximum limit per day' ? 'limit' : 'goal';
+    return ` — ${pct}% of ${who} ${amount}${unit} ${kind}`;
+  }
 
   return (
     <main className="flex-1 max-w-3xl mx-auto w-full p-4 md:p-8 flex flex-col gap-6">
@@ -429,17 +458,15 @@ async function pickCandidate(id) {
             <p className="font-bold text-sm">Nutrition (per {result.nutritionBasis === '100g' ? '100g' : result.serving})</p>
             <ul className="text-sm list-disc list-inside">
               <li>
-                Sodium: <span className="flagged-caution">{nutrition.sodiumMg}mg</span> ({saltG}g salt) &mdash; contributes
-                toward Lucy Breen's 2,400mg/day sodium need
+                Sodium: <span className="flagged-caution">{nutrition.sodiumMg}mg</span> ({saltG}g salt){goalText(sodiumGoal, nutrition.sodiumMg, 'mg/day sodium')}
               </li>
               <li>
-                Calories: <span className="flagged-caution">{nutrition.calories}</span> &mdash;{' '}
-                {Math.round((nutrition.calories / 2800) * 100)}% of Abby Wischmeier's ~2,800 kcal/day goal
+                Calories: <span className="flagged-caution">{nutrition.calories}</span>{goalText(calorieGoal, nutrition.calories, ' kcal/day')}
               </li>
-              <li>Sugar: {nutrition.sugarG}g</li>
-              <li>Fiber: {nutrition.fiberG}g</li>
-              <li>Protein: {nutrition.proteinG}g</li>
-              <li>Fat: {nutrition.fatG}g</li>
+              <li>Sugar: {nutrition.sugarG}g{goalText(sugarGoal, nutrition.sugarG, 'g/day sugar')}</li>
+              <li>Fiber: {nutrition.fiberG}g{goalText(fiberGoal, nutrition.fiberG, 'g/day fiber')}</li>
+              <li>Protein: {nutrition.proteinG}g{goalText(proteinGoal, nutrition.proteinG, 'g/day protein')}</li>
+              <li>Fat: {nutrition.fatG}g{goalText(fatGoal, nutrition.fatG, 'g/day fat')}</li>
             </ul>
           </div>
         </section>

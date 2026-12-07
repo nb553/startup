@@ -227,6 +227,8 @@ export function Profile({ userName }) {
                 <option>Calories (kcal)</option>
                 <option>Protein (g)</option>
                 <option>Sugar (g)</option>
+                <option>Fiber (g)</option>
+                <option>Fat (g)</option>
               </select>
             </div>
             <div className="flex flex-col gap-1">
