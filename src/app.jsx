@@ -84,7 +84,7 @@ function AppContent() {
             path='/lookup'
             element={
               <RequireAuth userName={userName}>
-                <Lookup />
+                <Lookup userName={userName} />
               </RequireAuth>
             }
           />

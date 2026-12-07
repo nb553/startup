@@ -1,13 +1,6 @@
-import React, { useState } from 'react';
-import { brandedFoods, getIngredientFlags, householdMembers } from '../shared/ingredientKnowledge';
+import React, { useState, useEffect } from 'react';
+import { brandedFoods, getIngredientFlags } from '../shared/ingredientKnowledge';
 
-// Open Food Facts has two different services we use:
-//  - search.openfoodfacts.org: free-text search by name (returns matches in "hits")
-//  - world.openfoodfacts.org/api/v2/product: full details for one barcode
-// Their /api/v2/search endpoint only supports structured filters and silently
-// ignores a typed search, so it can't be used to look a food up by name.
-const SEARCH_URL = 'https://search.openfoodfacts.org/search';
-const PRODUCT_URL = 'https://world.openfoodfacts.org/api/v2/product';
 
 // Open Food Facts is occasionally flaky, so one retry is built in before
 // we report it unavailable. On failure we also report WHY, so the message
@@ -27,38 +20,10 @@ async function fetchJson(url) {
       problem = err.name === 'AbortError' ? 'request timed out' : `${err.name}: ${err.message}`;
     }
   }
-  console.warn('Open Food Facts request failed:', problem, url);
+  console.warn('Request failed:', problem, url);
   return { data: null, problem };
 }
 
-
-// A search hit can be an empty placeholder entry (just a name and a barcode),
-// so before showing one we check that it has ingredients and nutrition.
-function hasUsableData(product) {
-  const n = product.nutriments || {};
-  const hasNutrition = n['energy-kcal_serving'] !== undefined || n['energy-kcal_100g'] !== undefined;
-  return Boolean((product.ingredients_text || '').trim()) && hasNutrition;
-}
-
-// Loads full details for up to a few candidate hits, in order, and returns
-// the first one that has usable data. Stops early so we make as few calls
-// as possible (Open Food Facts rate limits requests).
-async function loadFirstUsableProduct(candidates) {
-  let problem = '';
-  for (const candidate of candidates) {
-    const { data, problem: p } = await fetchJson(
-      `${PRODUCT_URL}/${candidate.code}.json?fields=product_name,ingredients_text,nutriments,serving_size,allergens_tags,traces_tags,ingredients`
-    );
-    if (!data || !data.product) {
-      problem = p || problem;
-      continue;
-    }
-    if (hasUsableData(data.product)) {
-      return { product: data.product, name: candidate.product_name, problem: '' };
-    }
-  }
-  return { product: null, name: '', problem };
-}
 
 // E-numbers are the EU's numbering for food additives, grouped by
 // job: the hundreds digit says what the chemical is for.
@@ -76,33 +41,17 @@ function additiveInfo(name) {
   return 'food additive';
 }
 
-// Splits a raw Open Food Facts label into real ingredients plus the
-// statement lines that aren't ingredients: "may contain" cross-contact
-// warnings and the label's own allergen declarations.
-function parseOffLabel(product) {
-  let text = product.ingredients_text || '';
-  const traces = [];
-  const declares = [];
+// Splits a USDA ingredient statement into individual ingredients.
+// USDA statements are plain text (often all caps, sometimes starting
+// with "INGREDIENTS:"), with sub-ingredients inside parentheses kept
+// attached to their parent ingredient.
+function splitIngredients(text) {
+  const clean = (text || '').trim().replace(/^ingredients:\s*/i, '');
 
-  const addItems = (list, chunk) => {
-    chunk
-      .split(/,| and /)
-      .map((s) => s.trim().replace(/\.$/, ''))
-      .filter(Boolean)
-      .forEach((item) => list.push(item));
-  };
-
-  text = text.replace(/may contain ([^.]*)\.?/gi, (m, chunk) => {
-    addItems(traces, chunk);
-    return '';
-  });
-
-  // Split on commas/semicolons outside parentheses, so
-  // "raising agents (500, 503)" stays one ingredient.
   const segments = [];
   let depth = 0;
   let current = '';
-  for (const ch of text) {
+  for (const ch of clean) {
     if (ch === '(') depth++;
     if (ch === ')') depth = Math.max(0, depth - 1);
     if ((ch === ',' || ch === ';') && depth === 0) {
@@ -114,65 +63,29 @@ function parseOffLabel(product) {
   }
   segments.push(current);
 
-  const ingredients = [];
-  for (const rawSegment of segments) {
-    const segment = rawSegment.trim().replace(/\.$/, '');
-    if (!segment) continue;
-    const lower = segment.toLowerCase();
-    if (lower.startsWith('allergen statement')) {
-      const after = segment.slice(lower.indexOf('contains') + 'contains'.length).trim().replace(/^:/, '');
-      addItems(declares, after);
-      continue;
-    }
-    if (lower.startsWith('best before') || lower.startsWith('use by')) continue;
-    if (lower.startsWith('may contain')) {
-      addItems(traces, segment.slice('may contain'.length));
-      continue;
-    }
-    ingredients.push(segment);
-  }
-
-  for (const tag of product.traces_tags || []) {
-    traces.push(tag.replace(/^en:/, '').replace(/-/g, ' '));
-  }
-  for (const tag of product.allergens_tags || []) {
-    declares.push(tag.replace(/^en:/, '').replace(/-/g, ' '));
-  }
-
-  return { ingredients, traces: [...new Set(traces)], declares: [...new Set(declares)] };
+  return segments
+    .map((s) => s.trim().replace(/\.$/, ''))
+    .filter(Boolean);
 }
 
-
-function offToResult(product, fallbackName) {
-  const n = product.nutriments || {};
-  const perServing = n['energy-kcal_serving'] !== undefined;
-  const get = (base) => (perServing ? n[`${base}_serving`] : n[`${base}_100g`]);
-  const sodiumG = get('sodium');
-  const parsed = parseOffLabel(product);
-  const parsedList = (product.ingredients || []).filter((i) => i.id);
-  const fromTaxonomy = parsedList.map((i) => i.id.replace(/^en:/, '').replace(/-/g, ' '));
-  const ingredients = fromTaxonomy.length > 0 ? fromTaxonomy : parsed.ingredients;
-  const ingredientIds =
-    fromTaxonomy.length > 0
-      ? parsedList.map((i) => i.id)
-      : parsed.ingredients.map((name) => `en:${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`);
-  const { traces, declares } = parsed;
-
+function usdaToResult(item) {
   return {
-    displayName: (product.product_name || fallbackName).replace(/\[[^\]]*\]/g, '').replace(/\s+/g, ' ').trim(),
-    serving: perServing ? (product.serving_size || '1 serving').replace(/\[[^\]]*\]/g, '').trim() : '100g',
-    ingredients,
-    traces,
-    declares,
-    ingredientIds,
+    displayName: item.name,
+    brand: item.brand,
+    serving: item.serving,
+    ingredients: splitIngredients(item.ingredients),
+    traces: [],
+    declares: [],
+    ingredientIds: [],
     nutritionPerServing: {
-      sodiumMg: sodiumG !== undefined ? Math.round(sodiumG * 1000) : 0,
-      calories: Math.round(get('energy-kcal') || 0),
-      sugarG: get('sugars') ?? 0,
-      fiberG: get('fiber') ?? 0,
-      proteinG: get('proteins') ?? 0,
-      fatG: get('fat') ?? 0,
+      sodiumMg: item.nutrition.sodiumMg ?? 0,
+      calories: item.nutrition.calories ?? 0,
+      sugarG: item.nutrition.sugarG ?? 0,
+      fiberG: item.nutrition.fiberG ?? 0,
+      proteinG: item.nutrition.proteinG ?? 0,
+      fatG: item.nutrition.fatG ?? 0,
     },
+    nutritionBasis: item.nutritionBasis,
   };
 }
 
@@ -194,13 +107,53 @@ function BottomTag({ name, flags }) {
 }
 
 
-export function Lookup() {
+export function Lookup({ userName }) {
+  const [flagMembers, setFlagMembers] = useState([]);
   const [query, setQuery] = useState('');
   const [result, setResult] = useState(null);
   const [message, setMessage] = useState('');
   const [photoName, setPhotoName] = useState('');
   const [isScanning, setIsScanning] = useState(false);
   const [isSearching, setIsSearching] = useState(false);
+  const [candidates, setCandidates] = useState([]);
+
+  // Flag against the live household, same as the Dashboard: load my
+  // first household's members and their profile allergens. If I have
+  // no household yet, fall back to just my own allergens.
+  useEffect(() => {
+    async function loadMembers() {
+      try {
+        const meRes = await fetch('/api/user/me');
+        const me = meRes.ok ? await meRes.json() : null;
+        const toMember = (email, allergens) => ({
+          name: me && email === me.email && userName ? userName : email,
+          severe: allergens
+            .filter((a) => a.level === 'Severe allergy')
+            .map((a) => a.name.toLowerCase()),
+          caution: allergens
+            .filter((a) => a.level === 'Intolerance')
+            .map((a) => a.name.toLowerCase()),
+        });
+        const res = await fetch('/api/households');
+        if (!res.ok) return;
+        const mine = await res.json();
+        if (mine.length > 0) {
+          const allergensRes = await fetch(`/api/households/${mine[0].id}/allergens`);
+          if (allergensRes.ok) {
+            const memberAllergens = await allergensRes.json();
+            setFlagMembers(memberAllergens.map((m) => toMember(m.email, m.allergens)));
+          }
+        } else if (me) {
+          const myRes = await fetch('/api/my/allergens');
+          if (myRes.ok) setFlagMembers([toMember(me.email, await myRes.json())]);
+        }
+      } catch {
+        // Service unreachable — no live flagging rather than a crash.
+      }
+    }
+    loadMembers();
+  }, []);
+
 
   function findFood(text) {
     const key = text.trim().toLowerCase();
@@ -211,77 +164,62 @@ export function Lookup() {
   }
 
   async function handleSearch(e) {
-    e.preventDefault();
-    if (!query.trim()) return;
+  e.preventDefault();
+  if (!query.trim()) return;
 
-    // Local branded foods first: our curated entries answer instantly.
-    const local = findFood(query);
-    if (local) {
-      setResult(local);
-      setMessage('');
-      return;
-    }
-
-    setIsSearching(true);
-    setResult(null);
+  // Local branded foods first: our curated entries answer instantly.
+  const local = findFood(query);
+  if (local) {
+    setResult(local);
+    setCandidates([]);
     setMessage('');
-
-    // Step 1: free-text search for the name that was typed.
-    const { data: searchData, problem: searchProblem } = await fetchJson(
-      `/api/food/search?q=${encodeURIComponent(query.trim())}`
-    );
-
-    if (!searchData) {
-      setMessage(`"${query}" isn't in our food data yet, and the live lookup is unavailable right now (${searchProblem}).`);
-      setIsSearching(false);
-      return;
-    }
-
-    // Search ranking is loose, so only consider hits whose name actually
-    // matches what was typed, then rank them by closeness: exact name
-    // first, then shortest name, so the plain product beats variants.
-    const q = query.trim().toLowerCase();
-    const hits = (searchData.hits || []).filter((h) => h.code && h.product_name);
-    const named = hits.filter((h) => h.product_name.toLowerCase().includes(q));
-    const loose = hits.filter((h) => h.product_name.toLowerCase().includes(q.split(' ')[0]));
-    const pool = (named.length > 0 ? named : loose).slice(0, 5);
-    const candidates = [...pool].sort((a, b) => {
-      const an = a.product_name.toLowerCase();
-      const bn = b.product_name.toLowerCase();
-      const aExact = an === q ? 0 : 1;
-      const bExact = bn === q ? 0 : 1;
-      return aExact - bExact || an.length - bn.length;
-    });
-
-    if (candidates.length === 0) {
-      setMessage(`"${query}" isn't in our food data yet, and Open Food Facts has no match for it either.`);
-      setIsSearching(false);
-      return;
-    }
-
-    // Step 2: load full ingredients and nutrition, skipping empty entries.
-    const { product, name, problem } = await loadFirstUsableProduct(candidates);
-
-    if (product) {
-      const base = offToResult(product, name);
-      setResult(base);
-      setIsSearching(false);
-      // The taxonomy breakdown fills in when it returns — it never
-      // blocks the result card itself.
-      if (base.ingredientIds.length > 0) {
-        const terms = [...new Set(householdMembers.flatMap((m) => [...m.severe, ...m.caution]))].join(',');
-        const { data: info } = await fetchJson(
-          `/api/food/explain?ids=${encodeURIComponent(base.ingredientIds.join(','))}&terms=${encodeURIComponent(terms)}`
-        );
-        if (info) setResult({ ...base, ingredientInfo: info });
-      }
-    } else if (problem) {
-      setMessage(`Found "${candidates[0].product_name}", but couldn't load its details right now (${problem}).`);
-    } else {
-      setMessage(`Found matches for "${query}" on Open Food Facts, but none of them have ingredient and nutrition data yet.`);
-    }
-    setIsSearching(false);
+    return;
   }
+
+  setIsSearching(true);
+  setResult(null);
+  setCandidates([]);
+  setMessage('');
+
+  const { data, problem } = await fetchJson(
+    `/api/food/search?q=${encodeURIComponent(query.trim())}`
+  );
+  setIsSearching(false);
+
+  if (!data) {
+    setMessage(`Couldn't search the food database right now (${problem}).`);
+    return;
+  }
+  if (!data.candidates || data.candidates.length === 0) {
+    setMessage(`No matches for "${query}" in the food database.`);
+    return;
+  }
+  setCandidates(data.candidates);
+}
+
+async function pickCandidate(id) {
+  setIsSearching(true);
+  setMessage('');
+  const { data, problem } = await fetchJson(`/api/food/item?id=${id}`);
+  setIsSearching(false);
+  if (!data) {
+    setMessage(`Couldn't load that food right now (${problem}).`);
+    return;
+  }
+  const base = usdaToResult(data);
+  setCandidates([]);
+  setResult(base);
+  // The taxonomy breakdown fills in when it returns — it never
+  // blocks the result card itself.
+  if (base.ingredients.length > 0) {
+    const terms = [...new Set(flagMembers.flatMap((m) => [...m.severe, ...m.caution]))].join(',');
+    const names = base.ingredients.map((n) => encodeURIComponent(n)).join('|');
+    const { data: info } = await fetchJson(
+      `/api/food/explain?names=${names}&terms=${encodeURIComponent(terms)}`
+    );
+    if (info) setResult({ ...base, ingredientInfo: info });
+  }
+}
 
 
   function handleScan(e) {
@@ -307,32 +245,31 @@ export function Lookup() {
   }
 
   const allFlags = result
-    ? result.ingredients.map((name, i) => {
-        const id = result.ingredientIds ? result.ingredientIds[i] : null;
-        const info = id && result.ingredientInfo ? result.ingredientInfo[id] : null;
-        const cleaned = info
-          ? [...new Set(info.ancestors.map((a) => a.replace(/ and fat$/, '')))].filter(
-              (a) => a.toLowerCase() !== name.toLowerCase()
-            )
-          : [];
-        const ancestors = cleaned.filter(
-          (a, idx) => !cleaned.slice(0, idx).some((b) => b.toLowerCase().includes(a.toLowerCase()))
-        );
-        const additive =
-          additiveInfo(name) || ancestors.map((a) => additiveInfo(a)).find(Boolean) || null;
-        return { name, info, ancestors, additive, flags: getIngredientFlags(name, info || {}) };
-      })
-    : [];
+  ? result.ingredients.map((name) => {
+      const info = result.ingredientInfo ? result.ingredientInfo[name] : null;
+      const cleaned = info
+        ? [...new Set(info.ancestors.map((a) => a.replace(/ and fat$/, '')))].filter(
+            (a) => a.toLowerCase() !== name.toLowerCase()
+          )
+        : [];
+      const ancestors = cleaned.filter(
+        (a, idx) => !cleaned.slice(0, idx).some((b) => b.toLowerCase().includes(a.toLowerCase()))
+      );
+      const additive =
+        additiveInfo(name) || ancestors.map((a) => additiveInfo(a)).find(Boolean) || null;
+      return { name, info, ancestors, additive, flags: getIngredientFlags(name, { ...(info || {}), members: flagMembers }) };
+    })
+  : [];
 
 
   const severeNames = [...new Set(allFlags.flatMap((f) => f.flags.severe))];
   const cautionNames = [...new Set(allFlags.flatMap((f) => f.flags.caution))];
   const checkNames = [...new Set(allFlags.flatMap((f) => f.flags.check))];
   const traceFlags = result && result.traces
-    ? result.traces.map((name) => ({ name, flags: getIngredientFlags(name) }))
+    ? result.traces.map((name) => ({ name, flags: getIngredientFlags(name, { members: flagMembers }) }))
     : [];
   const declareFlags = result && result.declares
-    ? result.declares.map((name) => ({ name, flags: getIngredientFlags(name) }))
+    ? result.declares.map((name) => ({ name, flags: getIngredientFlags(name, { members: flagMembers}) }))
     : [];
   const colourRows = allFlags.filter((f) => f.additive === 'colour');
   const nutrition = result ? result.nutritionPerServing : null;
@@ -386,6 +323,23 @@ export function Lookup() {
       </div>
 
       {message && <p className="card">{message}</p>}
+
+      {candidates.length > 0 && (
+        <section className="card flex flex-col gap-2">
+          <h3 className="font-bold">Pick the exact product</h3>
+          {candidates.map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              className="btn-secondary self-start"
+              onClick={() => pickCandidate(c.id)}
+              disabled={isSearching}
+            >
+              {c.name}{c.brand ? ` — ${c.brand}` : ''}
+            </button>
+          ))}
+        </section>
+      )}
 
       {result && (
         <section className="card flex flex-col gap-3">
@@ -472,7 +426,7 @@ export function Lookup() {
           )}
 
           <div className="mt-2 pt-2 border-t border-[var(--navy)]/10">
-            <p className="font-bold text-sm">Nutrition (per {result.serving})</p>
+            <p className="font-bold text-sm">Nutrition (per {result.nutritionBasis === '100g' ? '100g' : result.serving})</p>
             <ul className="text-sm list-disc list-inside">
               <li>
                 Sodium: <span className="flagged-caution">{nutrition.sodiumMg}mg</span> ({saltG}g salt) &mdash; contributes

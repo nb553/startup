@@ -1,3 +1,12 @@
+const Database = require('better-sqlite3');
+let foodDb = null;
+try {
+  foodDb = new Database(require('path').join(__dirname, 'foods.db'), { readonly: true });
+  console.log('Food database loaded');
+} catch (err) {
+  console.log('Food database not available:', err.message);
+}
+
 const express = require('express');
 const cookieParser = require('cookie-parser');
 const bcrypt = require('bcryptjs');
@@ -103,18 +112,55 @@ apiRouter.put('/my/goals', verifyAuth, async (req, res) => {
 });
 
 
-// Food search proxy: search.openfoodfacts.org sends no CORS header, so
-// browsers can't read it directly — the server makes that one call.
-apiRouter.get('/food/search', verifyAuth, async (req, res) => {
-  try {
-    const r = await fetch(
-      `https://search.openfoodfacts.org/search?q=${encodeURIComponent(req.query.q || '')}&page_size=10&fields=code,product_name`
-    );
-    if (!r.ok) return res.status(502).send({ msg: 'Food search unavailable' });
-    res.send(await r.json());
-  } catch {
-    res.status(502).send({ msg: 'Food search unavailable' });
+apiRouter.get('/food/search', verifyAuth, (req, res) => {
+  if (!foodDb) {
+    res.status(503).send({ msg: 'Food database is not loaded on the server' });
+    return;
   }
+  const q = (req.query.q || '').trim();
+  const tokens = q.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  if (tokens.length === 0) {
+    res.status(400).send({ msg: 'Type a food or brand name to search' });
+    return;
+  }
+  const match = tokens.map((t) => `"${t}"*`).join(' AND ');
+  const prefix = `${tokens[0].toUpperCase()}%`;
+  const rows = foodDb.prepare(`
+    SELECT f.id, f.name, f.brand, f.serving
+    FROM foods f
+    JOIN foods_fts ON foods_fts.rowid = f.id
+    WHERE foods_fts MATCH ?
+    ORDER BY (UPPER(f.name) LIKE ?) DESC, LENGTH(f.name) ASC
+    LIMIT 20
+  `).all(match, prefix);
+  res.send({ candidates: rows });
+});
+
+apiRouter.get('/food/item', verifyAuth, (req, res) => {
+  if (!foodDb) {
+    res.status(503).send({ msg: 'Food database is not loaded on the server' });
+    return;
+  }
+  const id = Number(req.query.id);
+  if (!Number.isInteger(id)) {
+    res.status(400).send({ msg: 'A food id is required' });
+    return;
+  }
+  const row = foodDb.prepare('SELECT * FROM foods WHERE id = ?').get(id);
+  if (!row) {
+    res.status(404).send({ msg: 'Food not found' });
+    return;
+  }
+  res.send({
+    id: row.id,
+    name: row.name,
+    brand: row.brand,
+    upc: row.upc,
+    serving: row.serving,
+    nutritionBasis: row.basis,
+    nutrition: JSON.parse(row.nutrition),
+    ingredients: row.ingredients,
+  });
 });
 
 // Get the households I belong to
@@ -226,6 +272,7 @@ apiRouter.delete('/households/:id/recipes/:recipeId', verifyAuth, async (req, re
 // without any hand-written synonym lists.
 let taxonomy = null;
 let taxonomyChildren = {};
+let taxonomyByName = {};
 fetch('https://static.openfoodfacts.org/data/taxonomies/ingredients.json')
   .then((r) => r.json())
   .then((data) => {
@@ -234,6 +281,12 @@ fetch('https://static.openfoodfacts.org/data/taxonomies/ingredients.json')
       for (const parent of node.parents || []) {
         if (!taxonomyChildren[parent]) taxonomyChildren[parent] = [];
         taxonomyChildren[parent].push(id);
+      }
+      const names = [];
+      if (node.name && node.name.en) names.push(node.name.en);
+      if (node.synonyms && Array.isArray(node.synonyms.en)) names.push(...node.synonyms.en);
+      for (const name of names) {
+        taxonomyByName[name.toLowerCase()] = id;
       }
     }
   })
@@ -303,6 +356,7 @@ function taxonomyHiddenTerms(id, terms) {
 // each, plus household terms hiding inside broad categories.
 apiRouter.get('/food/explain', verifyAuth, (req, res) => {
   const ids = (req.query.ids || '').split(',').filter(Boolean);
+  const names = (req.query.names || '').split('|').filter(Boolean);
   const terms = (req.query.terms || '')
     .split(',')
     .filter(Boolean)
@@ -314,6 +368,13 @@ apiRouter.get('/food/explain', verifyAuth, (req, res) => {
       ancestors: taxonomyAncestors(id),
       hiddenTerms: taxonomyHiddenTerms(id, terms),
     };
+  }
+  for (const name of names) {
+    const lower = name.toLowerCase();
+    const id = taxonomyByName[lower] || taxonomyByName[lower.replace(/s$/, '')] || taxonomyByName[`${lower}s`];
+    out[name] = id
+      ? { name: taxonomyName(id), ancestors: taxonomyAncestors(id), hiddenTerms: taxonomyHiddenTerms(id, terms) }
+      : { name, ancestors: [], hiddenTerms: [] };
   }
   res.send(out);
 });
