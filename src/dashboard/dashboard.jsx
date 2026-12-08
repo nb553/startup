@@ -1,26 +1,190 @@
 import React, { useState, useEffect } from 'react';
-import { getIngredientFlags, calculateNutritionTotals } from '../shared/ingredientKnowledge';
+import { getIngredientFlags, normalizeAllergenTerm } from '../shared/ingredientKnowledge';
+import { HouseholdEvent, HouseholdNotifier } from '../shared/householdNotifier';
 
 // A recipe's nutrition: stored values win, anything missing is
 // computed from its ingredient list. Nobody types fiber grams
 // for a recipe by hand.
 function recipeNutrition(r) {
-  const computed = calculateNutritionTotals(r.ingredients).totals;
   const details = r.nutritionDetails || {};
   return {
-    sodiumMg: r.sodium ?? computed.sodiumMg,
-    calories: r.calories ?? computed.calories,
-    sugarG: details.sugarG ?? computed.sugarG,
-    fiberG: details.fiberG ?? computed.fiberG,
-    proteinG: details.proteinG ?? computed.proteinG,
-    fatG: details.fatG ?? computed.fatG,
+    sodiumMg: r.sodium ?? null,
+    calories: r.calories ?? null,
+    sugarG: details.sugarG ?? null,
+    fiberG: details.fiberG ?? null,
+    proteinG: details.proteinG ?? null,
+    fatG: details.fatG ?? null,
   };
 }
 
-function RecipeCard({ recipe, members, goals, onDelete }) {
+async function fetchRecipeNutrition(ingredients) {
+  const res = await fetch('/api/food/recipe-nutrition', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ingredients }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.msg || 'Could not calculate recipe nutrition. Please try again.');
+  }
+  if (!data.totals || !Array.isArray(data.ingredients)) {
+    throw new Error('The nutrition service returned an invalid response. Please try again.');
+  }
+  return data;
+}
+
+async function readApiResponse(res) {
+  const text = await res.text();
+  if (!text) return {};
+  try {
+    return JSON.parse(text);
+  } catch {
+    return {};
+  }
+}
+
+function RecipeCard({ recipe, members, profilesLoaded, goals, currentUserEmail, onDelete, onSave, onPropose, onVoteProposal, onApplyProposal, onUploadPhoto, onRemovePhoto }) {
+  const [isEditing, setIsEditing] = useState(false);
+  const [editName, setEditName] = useState(recipe.name);
+  const [editIngredients, setEditIngredients] = useState(recipe.ingredients.join('\n'));
+  const [saveError, setSaveError] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
+  const [pendingIngredientDecisions, setPendingIngredientDecisions] = useState({});
+  const [proposalError, setProposalError] = useState('');
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const [photoMessage, setPhotoMessage] = useState('');
   const nutrition = recipeNutrition(recipe);
+  const hasOpenProposal = (recipe.proposals || []).some((proposal) => ['pending', 'approved'].includes(proposal.status));
+
+  async function handleEditSubmit(e) {
+    e.preventDefault();
+    const name = editName.trim();
+    const ingredients = editIngredients
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean);
+    if (!name || ingredients.length === 0) return;
+
+    setIsSaving(true);
+    setSaveError('');
+    try {
+      const nutritionData = await fetchRecipeNutrition(ingredients);
+      const { totals } = nutritionData;
+      const updatedRecipe = {
+        ...recipe,
+        name,
+        ingredients,
+        ingredientDecisions: ingredients.join('\n') === recipe.ingredients.join('\n')
+          ? (recipe.ingredientDecisions || [])
+          : [],
+        sodium: totals.sodiumMg,
+        calories: totals.calories,
+        nutritionDetails: {
+          sugarG: totals.sugarG,
+          fiberG: totals.fiberG,
+          proteinG: totals.proteinG,
+          fatG: totals.fatG,
+        },
+      };
+      const result = await onSave(updatedRecipe);
+      if (result.ok) {
+        setIsEditing(false);
+        setPendingIngredientDecisions({});
+      } else {
+        setSaveError(result.message || 'Could not save the recipe. Please try again.');
+      }
+    } catch (error) {
+      console.error('Recipe edit nutrition or save request failed:', error);
+      setSaveError(error.message || 'Could not save the recipe. Please check your connection and try again.');
+    } finally {
+      setIsSaving(false);
+    }
+  }
+
+  function startEditing() {
+    setEditName(recipe.name);
+    setEditIngredients(recipe.ingredients.join('\n'));
+    setSaveError('');
+    setIsEditing(true);
+  }
+
+  function chooseIngredientDecision(index, name, decision) {
+    const id = `${index}:${name}`;
+    setPendingIngredientDecisions((current) => {
+      const next = { ...current };
+      if (next[id]?.action === decision.action && next[id]?.replacement === decision.replacement) {
+        delete next[id];
+      } else {
+        next[id] = { ingredient: name, ...decision };
+      }
+      return next;
+    });
+  }
+
+  async function saveIngredientDecisions() {
+    const changes = Object.entries(pendingIngredientDecisions);
+    if (!changes.length) return;
+    setIsSaving(true);
+    setProposalError('');
+    try {
+      const proposedChanges = changes.map(([id, decision]) => ({
+        index: Number(id.slice(0, id.indexOf(':'))),
+        ingredient: decision.ingredient,
+        action: decision.action,
+        ...(decision.replacement ? { replacement: decision.replacement } : {}),
+      }));
+      const result = await onPropose(recipe, proposedChanges);
+      if (result.ok) {
+        setPendingIngredientDecisions({});
+      } else {
+        setProposalError(result.message || 'Could not submit the proposal. Please try again.');
+      }
+    } catch (error) {
+      setProposalError(error.message || 'Could not submit the proposal. Please try again.');
+    } finally {
+      setIsSaving(false);
+    }
+  }
+
+  async function voteOnProposal(proposal, approve) {
+    setIsSaving(true);
+    setProposalError('');
+    const result = await onVoteProposal(recipe, proposal.id, approve);
+    if (!result.ok) setProposalError(result.message || 'Could not save your vote.');
+    setIsSaving(false);
+  }
+
+  async function applyApprovedProposal(proposal) {
+    setIsSaving(true);
+    setProposalError('');
+    const result = await onApplyProposal(recipe, proposal);
+    if (!result.ok) setProposalError(result.message || 'Could not apply the approved proposal.');
+    setIsSaving(false);
+  }
+
+  async function handlePhotoChange(event) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setPhotoBusy(true);
+    setPhotoMessage('');
+    const result = await onUploadPhoto(recipe, file);
+    if (!result.ok) setPhotoMessage(result.message || 'Could not upload the recipe photo.');
+    else setPhotoMessage('Recipe photo saved.');
+    setPhotoBusy(false);
+    event.target.value = '';
+  }
+
+  async function handlePhotoRemove() {
+    setPhotoBusy(true);
+    setPhotoMessage('');
+    const result = await onRemovePhoto(recipe);
+    if (!result.ok) setPhotoMessage(result.message || 'Could not remove the recipe photo.');
+    else setPhotoMessage('Recipe photo removed.');
+    setPhotoBusy(false);
+  }
 
   function goalText(nutrient, value, unit) {
+    if (!Number.isFinite(value)) return '';
     const goal = (goals || []).find((g) => g.nutrient === nutrient);
     if (!goal) return '';
     const pct = Math.round((value / Number(goal.amount)) * 100);
@@ -31,12 +195,68 @@ function RecipeCard({ recipe, members, goals, onDelete }) {
 
   return (
     <article className="card flex flex-col gap-2">
-      <h4 className="font-bold">{recipe.name}</h4>
+      {isEditing ? (
+        <form className="flex flex-col gap-2" onSubmit={handleEditSubmit}>
+          <div className="flex flex-col gap-1">
+            <label htmlFor={`recipe-name-${recipe.id}`}>Recipe name</label>
+            <input
+              id={`recipe-name-${recipe.id}`}
+              className="form-input"
+              value={editName}
+              onChange={(e) => setEditName(e.target.value)}
+              required
+            />
+          </div>
+          <div className="flex flex-col gap-1">
+            <label htmlFor={`recipe-ingredients-${recipe.id}`}>Ingredients, one per line</label>
+            <textarea
+              id={`recipe-ingredients-${recipe.id}`}
+              className="form-input"
+              value={editIngredients}
+              onChange={(e) => setEditIngredients(e.target.value)}
+              required
+            />
+          </div>
+          {saveError && <p className="flagged" role="alert">{saveError}</p>}
+          <div className="flex flex-wrap gap-2">
+            <button type="submit" className="btn btn-primary" disabled={isSaving}>
+              {isSaving ? 'Saving…' : 'Save'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={isSaving}
+              onClick={() => { setIsEditing(false); setSaveError(''); }}
+            >
+              Cancel
+            </button>
+          </div>
+        </form>
+      ) : (
+        <h4 className="font-bold">{recipe.name}</h4>
+      )}
       {recipe.image && <img src={recipe.image} alt={recipe.name} className="rounded w-full h-40 object-cover" />}
-      <ul className="list-disc list-inside">
+      {!isEditing && <div className="recipe-photo-control">
+        <label htmlFor={`recipe-photo-${recipe.id}`} className="font-bold">Recipe photo</label>
+        <input
+          id={`recipe-photo-${recipe.id}`}
+          type="file"
+          accept="image/jpeg,image/png,image/webp"
+          onChange={handlePhotoChange}
+          disabled={photoBusy}
+        />
+        <p className="text-sm">JPEG, PNG, or WebP; up to 2 MB.</p>
+        {recipe.image && <button type="button" className="btn btn-secondary self-start" onClick={handlePhotoRemove} disabled={photoBusy}>Remove photo</button>}
+        {photoMessage && <p role="status">{photoMessage}</p>}
+      </div>}
+      {!isEditing && <ul className="list-disc list-inside">
         {recipe.ingredients.map((name, i) => {
           const flags = getIngredientFlags(name, { members });
+          const substituteSources = (recipe.ingredientDecisions || [])
+            .filter((decision) => decision.action === 'replace' && decision.replacement === name)
+            .map((decision) => decision.ingredient);
           const severeFor = flags.severe.join(', ');
+          const mildFor = flags.mild.join(', ');
           const cautionFor = flags.caution.join(', ');
           const checkFor = flags.check.join(', ');
 
@@ -44,6 +264,8 @@ function RecipeCard({ recipe, members, goals, onDelete }) {
             <li key={i}>
               {flags.severe.length > 0 ? (
                 <span className="flagged">{name}</span>
+              ) : flags.mild.length > 0 ? (
+                <span className="flagged-caution">{name}</span>
               ) : flags.caution.length > 0 ? (
                 <span className="flagged-caution">{name}</span>
               ) : flags.check.length > 0 ? (
@@ -51,48 +273,287 @@ function RecipeCard({ recipe, members, goals, onDelete }) {
               ) : (
                 name
               )}
+              {substituteSources.map((source) => (
+                <span className="substitute-indicator" key={`${source}-${i}`}>Substitute for {source}</span>
+              ))}
               {severeFor && <> &mdash; severe allergy ({severeFor})</>}
+              {mildFor && <> &mdash; mild allergy ({mildFor})</>}
               {cautionFor && <> &mdash; intolerance ({cautionFor})</>}
               {checkFor && <> &mdash; may hide allergens ({checkFor})</>}
+              <DietaryBadges dietary={flags.dietary} />
+              <IngredientWhy flags={flags} />
+              <IngredientSuggestions
+                name={name}
+                flags={flags}
+                members={members}
+                profilesLoaded={profilesLoaded}
+                radioName={`ingredient-decision-${recipe.id}-${i}`}
+                decision={pendingIngredientDecisions[`${i}:${name}`]}
+                onChoose={(decision) => chooseIngredientDecision(i, name, decision)}
+              />
+              <ContainedIngredientList items={flags.contained} members={members} profilesLoaded={profilesLoaded} />
             </li>
           );
         })}
-      </ul>
-      {recipe.substitutes.map((text, i) => (
+      </ul>}
+      {!isEditing && recipe.substitutes.map((text, i) => (
         <p key={i} className="substitute">{text}</p>
       ))}
+      {!isEditing && Object.keys(pendingIngredientDecisions).length > 0 && (
+        <div className="ingredient-review-actions">
+          {(recipe.proposals || []).length === 0 && proposalError && <p className="flagged" role="alert">{proposalError}</p>}
+          {hasOpenProposal && <p>A proposal is already awaiting votes or application for this recipe.</p>}
+          <button type="button" className="btn btn-primary" onClick={saveIngredientDecisions} disabled={isSaving || hasOpenProposal}>
+            {isSaving ? 'Submitting proposal…' : 'Propose selected changes'}
+          </button>
+          <button type="button" className="btn btn-secondary" onClick={() => setPendingIngredientDecisions({})} disabled={isSaving}>
+            Clear selections
+          </button>
+        </div>
+      )}
+      {!isEditing && (recipe.proposals || []).length > 0 && (
+        <section className="recipe-proposals" aria-label={`Household proposals for ${recipe.name}`}>
+          <h5 className="font-bold">Household change proposals</h5>
+          <p>Every household member votes. A proposal passes with a majority after everyone has voted.</p>
+          {(recipe.proposals || []).map((proposal) => {
+            const votes = proposal.votes || [];
+            const yesVotes = votes.filter((vote) => vote.approve).length;
+            const noVotes = votes.filter((vote) => !vote.approve).length;
+            const myVote = votes.find((vote) => vote.email === currentUserEmail);
+            const memberName = (email) => members.find((member) => member.email === email)?.name || email;
+            return (
+              <article className="recipe-proposal" key={proposal.id}>
+                <p><strong>{memberName(proposal.proposedBy)}</strong> proposed:</p>
+                <ul className="list-disc list-inside">
+                  {proposal.changes.map((change, index) => (
+                    <li key={`${change.index}-${index}`}>
+                      {change.action === 'replace'
+                        ? `Replace ${change.ingredient} with ${change.replacement}`
+                        : change.action === 'omit'
+                          ? `Omit ${change.ingredient}`
+                          : `Keep ${change.ingredient} and ignore this suggestion`}
+                    </li>
+                  ))}
+                </ul>
+                <p>Votes: {yesVotes} approve, {noVotes} reject; {votes.length} of {members.length} members voted.</p>
+                <ul className="proposal-vote-list">
+                  {members.map((member) => {
+                    const vote = votes.find((item) => item.email === member.email);
+                    return <li key={member.email}>{member.name}: {vote ? (vote.approve ? 'approved' : 'rejected') : 'has not voted'}</li>;
+                  })}
+                </ul>
+                {proposal.status === 'pending' && (
+                  <div className="flex flex-wrap gap-2">
+                    <button type="button" className="btn btn-primary" disabled={isSaving} onClick={() => voteOnProposal(proposal, true)}>
+                      {myVote?.approve ? 'Your vote: approve' : 'Approve'}
+                    </button>
+                    <button type="button" className="btn btn-secondary" disabled={isSaving} onClick={() => voteOnProposal(proposal, false)}>
+                      {myVote && !myVote.approve ? 'Your vote: reject' : 'Reject'}
+                    </button>
+                  </div>
+                )}
+                {proposal.status === 'approved' && (
+                  <div>
+                    <p className="proposal-approved">Approved by household vote.</p>
+                    <button type="button" className="btn btn-primary" disabled={isSaving} onClick={() => applyApprovedProposal(proposal)}>
+                      Apply approved changes
+                    </button>
+                  </div>
+                )}
+                {proposal.status === 'rejected' && <p className="proposal-rejected">Rejected by household vote. The recipe was not changed.</p>}
+                {proposal.status === 'applied' && <p className="proposal-approved">Approved changes applied to the recipe.</p>}
+              </article>
+            );
+          })}
+          {proposalError && <p className="flagged" role="alert">{proposalError}</p>}
+        </section>
+      )}
+      {!isEditing && (recipe.ingredientDecisions || []).map((decision, index) => (
+        <p className="ingredient-review-saved" key={`${decision.ingredient}-${index}`}>
+          Reviewed: {decision.ingredient} — {decision.action === 'replace'
+            ? `replaced with ${decision.replacement}`
+            : decision.action === 'omit' ? 'omitted' : 'kept in the recipe'}.
+        </p>
+      ))}
 
-      <div className="mt-2 pt-2 border-t border-[var(--navy)]/10">
-        <p className="font-bold text-sm">Nutrition (per serving)</p>
+      {!isEditing && <div className="mt-2 pt-2 border-t border-[var(--navy)]/10">
+        <p className="font-bold text-sm">Nutrition estimate (recipe total)</p>
+        <p className="nutrition-basis">Each ingredient line counts as 100 g using its USDA SR Legacy match.</p>
         <ul className="text-sm list-disc list-inside">
           <li>
-            Sodium: <span className="flagged-caution">{nutrition.sodiumMg}mg</span>{goalText('Sodium (mg)', nutrition.sodiumMg, 'mg')}
+            Sodium: {Number.isFinite(nutrition.sodiumMg)
+              ? <><span className="flagged-caution">{nutrition.sodiumMg}mg</span>{goalText('Sodium (mg)', nutrition.sodiumMg, 'mg')}</>
+              : 'Not recorded'}
           </li>
-          <li>Calories: {nutrition.calories}{goalText('Calories (kcal)', nutrition.calories, ' kcal')}</li>
-          <li>Sugar: {nutrition.sugarG}g{goalText('Sugar (g)', nutrition.sugarG, 'g')}</li>
-          <li>Fiber: {nutrition.fiberG}g{goalText('Fiber (g)', nutrition.fiberG, 'g')}</li>
-          <li>Protein: {nutrition.proteinG}g{goalText('Protein (g)', nutrition.proteinG, 'g')}</li>
-          <li>Fat: {nutrition.fatG}g{goalText('Fat (g)', nutrition.fatG, 'g')}</li>
-          {recipe.extraNutrition && recipe.extraNutrition.includes('not yet in our nutrition database') && (
-            <li>{recipe.extraNutrition}</li>
-          )}
+          <li>Calories: {nutrition.calories ?? 'Not recorded'}{goalText('Calories (kcal)', nutrition.calories, ' kcal')}</li>
+          <li>Sugar: {nutrition.sugarG === null ? 'Not recorded' : `${nutrition.sugarG}g`}{goalText('Sugar (g)', nutrition.sugarG, 'g')}</li>
+          <li>Fiber: {nutrition.fiberG === null ? 'Not recorded' : `${nutrition.fiberG}g`}{goalText('Fiber (g)', nutrition.fiberG, 'g')}</li>
+          <li>Protein: {nutrition.proteinG === null ? 'Not recorded' : `${nutrition.proteinG}g`}{goalText('Protein (g)', nutrition.proteinG, 'g')}</li>
+          <li>Fat: {nutrition.fatG === null ? 'Not recorded' : `${nutrition.fatG}g`}{goalText('Fat (g)', nutrition.fatG, 'g')}</li>
         </ul>
-      </div>
+      </div>}
 
-      <button type="button" className="btn-secondary self-start" onClick={() => onDelete(recipe)}>
-        Remove recipe
-      </button>
+      {!isEditing && (
+        <div className="flex flex-wrap gap-2 self-start">
+          <button type="button" className="btn btn-primary" onClick={startEditing}>
+            Edit recipe
+          </button>
+          <button type="button" className="btn btn-secondary" onClick={() => onDelete(recipe)}>
+            Remove recipe
+          </button>
+        </div>
+      )}
     </article>
+  );
+}
+
+function DietaryBadges({ dietary }) {
+  if (!dietary) return null;
+  return (
+    <>
+      {dietary.mismatch.map((name) => (
+        <span className="flagged-dietary" key={`mismatch-${name}`}>Doesn’t meet vegan preference — {name}</span>
+      ))}
+      {dietary.unknown.map((name) => (
+        <span className="dietary-unknown" key={`unknown-${name}`}>Can’t confirm vegan preference — {name}</span>
+      ))}
+      {dietary.meets.map((name) => (
+        <span className="dietary-meets" key={`meets-${name}`}>Meets vegan preference — {name}</span>
+      ))}
+    </>
+  );
+}
+
+function ContainedIngredientList({ items, members, profilesLoaded }) {
+  if (!items?.length) return null;
+  return (
+    <ul className="list-disc list-inside ml-4 text-sm">
+      {items.map(({ name, possible, flags }, index) => (
+        <li key={`${name}-${index}`}>
+          {possible ? 'May contain' : 'Contains'} {name}
+          {flags.severe.length > 0 && ` — ${possible ? 'severe cross-contact risk' : 'severe allergy'} (${flags.severe.join(', ')})`}
+          {flags.mild.length > 0 && ` — mild allergy (${flags.mild.join(', ')})`}
+          {flags.caution.length > 0 && ` — ${possible ? 'cross-contact caution' : 'intolerance'} (${flags.caution.join(', ')})`}
+          {flags.check.length > 0 && ` — may hide allergens (${flags.check.join(', ')})`}
+          <DietaryBadges dietary={flags.dietary} />
+          <IngredientWhy flags={flags} />
+          <ContainedIngredientList items={flags.contained} members={members} profilesLoaded={profilesLoaded} />
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function IngredientWhy({ flags }) {
+  const entry = flags.entry;
+  const hasAllergenFlag = flags.severe.length > 0 || flags.mild.length > 0
+    || flags.caution.length > 0 || flags.check.length > 0;
+  const hasDietaryFlag = flags.dietary.mismatch.length > 0 || flags.dietary.unknown.length > 0;
+  if (!hasAllergenFlag && !hasDietaryFlag) return null;
+
+  return (
+    <details className="ingredient-why">
+      <summary>Why is this flagged?</summary>
+      {entry?.what && <p>{entry.what}.</p>}
+      {entry?.partOf?.length > 0 && <p>Classified under: {entry.partOf.join(', ')}.</p>}
+      {entry?.contains?.length > 0 && <p>Known components: {entry.contains.join(', ')}.</p>}
+      {entry?.mayContain?.length > 0 && <p>May contain: {entry.mayContain.join(', ')}.</p>}
+      {hasAllergenFlag && <p>This ingredient or its listed components match a household allergy or intolerance profile.</p>}
+      {flags.check.length > 0 && <p>The label or ingredient source may be too broad to confirm whether the allergen is present.</p>}
+      {flags.dietary.mismatch.length > 0 && <p>Known ingredient information conflicts with a household dietary preference.</p>}
+      {flags.dietary.unknown.length > 0 && <p>The available ingredient information cannot confirm whether it meets a household dietary preference.</p>}
+      {!entry?.what && !entry?.partOf?.length && !entry?.contains?.length && !entry?.mayContain?.length
+        && <p>There is no more specific ingredient description in the knowledge base. Check the package or full source.</p>}
+    </details>
+  );
+}
+
+function IngredientSuggestions({ name, flags, members, profilesLoaded, radioName, decision, onChoose }) {
+  const flagged = flags.severe.length > 0
+    || flags.mild.length > 0
+    || flags.caution.length > 0
+    || flags.check.length > 0
+    || flags.dietary.mismatch.length > 0
+    || flags.dietary.unknown.length > 0;
+  if (!profilesLoaded || !flagged) return null;
+
+  const substitutionOptions = flags.entry?.substitutions || [];
+  const reviewOptions = substitutionOptions.filter((candidate) => candidate.requiresProductLookup);
+  const candidates = substitutionOptions
+    .filter((candidate) => !candidate.requiresProductLookup && candidate.ingredient)
+    .filter((candidate) => !candidate.requiresIntolerance || members.some((member) =>
+      member.caution.some((term) => normalizeAllergenTerm(term).includes(candidate.requiresIntolerance))
+    ))
+    .map((candidate) => ({
+      ...candidate,
+      flags: getIngredientFlags(candidate.ingredient, { members }),
+    }))
+    .filter(({ flags: candidateFlags }) => (
+      candidateFlags.severe.length === 0
+      && candidateFlags.mild.length === 0
+      && candidateFlags.caution.length === 0
+      && candidateFlags.check.length === 0
+      && candidateFlags.dietary.mismatch.length === 0
+      && candidateFlags.dietary.unknown.length === 0
+    ));
+
+  if (candidates.length === 0
+    && flags.severe.length === 0 && flags.mild.length === 0 && flags.caution.length === 0 && flags.check.length === 0
+    && flags.dietary.mismatch.length === 0 && flags.dietary.unknown.length === 0) return null;
+  return (
+    <fieldset className="ingredient-suggestions">
+      <legend>Review this ingredient</legend>
+      <p>Choose an action, then save your selections to update the shared recipe.</p>
+      {candidates.map((candidate) => (
+        <label className="ingredient-review-choice" key={candidate.ingredient}>
+          <input
+            type="radio"
+            name={radioName}
+            checked={decision?.action === 'replace' && decision.replacement === candidate.ingredient}
+            onChange={() => onChoose({ action: 'replace', replacement: candidate.ingredient })}
+          />
+          <span>Replace with <strong>{candidate.label}</strong>{candidate.sourceUrl && <> (<a href={candidate.sourceUrl} target="_blank" rel="noreferrer">guidance</a>)</>}</span>
+        </label>
+      ))}
+      {reviewOptions.map((candidate) => (
+        <p key={candidate.label}>Possible replacement to check in Lookup: <strong>{candidate.label}</strong>. The exact product needs a household ingredient check.</p>
+      ))}
+      <label className="ingredient-review-choice">
+        <input
+          type="radio"
+          name={radioName}
+          checked={decision?.action === 'omit'}
+          onChange={() => onChoose({ action: 'omit' })}
+        />
+        <span>Omit {name} from this recipe</span>
+      </label>
+      <label className="ingredient-review-choice">
+        <input
+          type="radio"
+          name={radioName}
+          checked={decision?.action === 'ignore'}
+          onChange={() => onChoose({ action: 'ignore' })}
+        />
+        <span>Keep {name} and ignore this suggestion for this recipe</span>
+      </label>
+      {candidates.length > 0 && <p>Suggestions are checked against known household profile terms. Check the exact package label before using a product.</p>}
+      {flags.check.length > 0 && <p>Some ingredients are unknown; verify the source or choose an action above.</p>}
+    </fieldset>
   );
 }
 
 export function Dashboard({ userName }) {
   const [recipes, setRecipes] = useState([]);
   const [household, setHousehold] = useState(null);
+  const [currentUserEmail, setCurrentUserEmail] = useState('');
+  const [householdAlerts, setHouseholdAlerts] = useState([]);
   const [flagMembers, setFlagMembers] = useState([]);
+  const [rosterLoadState, setRosterLoadState] = useState('loading');
   const [goals, setGoals] = useState([]);
   const [recipeName, setRecipeName] = useState('');
   const [recipeIngredients, setRecipeIngredients] = useState('');
+  const [recipeError, setRecipeError] = useState('');
+  const [isAddingRecipe, setIsAddingRecipe] = useState(false);
   const [activity, setActivity] = useState([]);
 
   // Recipes live on the service now: load my households and use
@@ -101,35 +562,133 @@ export function Dashboard({ userName }) {
     async function load() {
       try {
         const res = await fetch('/api/households');
-        if (!res.ok) return;
+        if (!res.ok) throw new Error(`Households could not be loaded (${res.status}).`);
         const mine = await res.json();
-        if (mine.length === 0) return;
+        if (mine.length === 0) {
+          setRosterLoadState('empty');
+          return;
+        }
         setHousehold(mine[0]);
         const recipesRes = await fetch(`/api/households/${mine[0].id}/recipes`);
         if (recipesRes.ok) setRecipes(await recipesRes.json());
+        const alertsRes = await fetch(`/api/households/${mine[0].id}/alerts`);
+        if (alertsRes.ok) setHouseholdAlerts(await alertsRes.json());
         const allergensRes = await fetch(`/api/households/${mine[0].id}/allergens`);
-        if (allergensRes.ok) {
-          const memberAllergens = await allergensRes.json();
-          const meRes = await fetch('/api/user/me');
-          const me = meRes.ok ? await meRes.json() : null;
-          setFlagMembers(
-            memberAllergens.map((m) => ({
+        if (!allergensRes.ok) throw new Error(`Household profiles could not be loaded (${allergensRes.status}).`);
+        const memberAllergens = await allergensRes.json();
+        const meRes = await fetch('/api/user/me');
+        const me = meRes.ok ? await meRes.json() : null;
+        if (me?.email) setCurrentUserEmail(me.email);
+        setFlagMembers(
+          memberAllergens.map((m) => {
+            const allergens = Array.isArray(m.allergens) ? m.allergens : [];
+            return {
+              email: m.email,
               name: me && m.email === me.email && userName ? userName : m.email,
-              severe: m.allergens
+              severe: allergens
                 .filter((a) => a.level === 'Severe allergy')
-                .map((a) => a.name.toLowerCase()),
-              caution: m.allergens
+                .map((a) => a.name),
+              mild: allergens
+                .filter((a) => a.level === 'Mild allergy')
+                .map((a) => a.name),
+              caution: allergens
                 .filter((a) => a.level === 'Intolerance')
-                .map((a) => a.name.toLowerCase()),
-            }))
-          );
-        }
-      } catch {
+                .map((a) => a.name),
+              mayContainLevel: m.mayContainLevel || 'Severe allergy',
+              preferences: allergens
+                .filter((a) => a.level === 'Dietary preference')
+                .map((a) => a.name),
+            };
+          })
+        );
+        setRosterLoadState('loaded');
+      } catch (error) {
+        console.error('Household roster could not be loaded:', error);
+        setRosterLoadState('error');
         // Service unreachable — the board stays empty rather than crashing.
       }
     }
     load();
   }, []);
+
+  // Refresh shared recipe proposals so household members see new proposals
+  // and votes without needing to reload the whole page. E5 will replace polling
+  // with the app's real-time WebSocket notifications.
+  useEffect(() => {
+    if (!household?.id) return undefined;
+    const refreshRecipes = async () => {
+      try {
+        const res = await fetch(`/api/households/${household.id}/recipes`);
+        if (res.ok) setRecipes(await res.json());
+        const alertsRes = await fetch(`/api/households/${household.id}/alerts`);
+        if (alertsRes.ok) setHouseholdAlerts(await alertsRes.json());
+        const allergensRes = await fetch(`/api/households/${household.id}/allergens`);
+        if (allergensRes.ok) {
+          const memberAllergens = await allergensRes.json();
+          setFlagMembers(memberAllergens.map((member) => {
+            const allergens = Array.isArray(member.allergens) ? member.allergens : [];
+            return {
+              email: member.email,
+              name: member.email === currentUserEmail && userName ? userName : member.email,
+              severe: allergens.filter((item) => item.level === 'Severe allergy').map((item) => item.name),
+              mild: allergens.filter((item) => item.level === 'Mild allergy').map((item) => item.name),
+              caution: allergens.filter((item) => item.level === 'Intolerance').map((item) => item.name),
+              preferences: allergens.filter((item) => item.level === 'Dietary preference').map((item) => item.name),
+            };
+          }));
+        }
+      } catch {
+        // Keep the current view if the service is temporarily unavailable.
+      }
+    };
+    const timer = window.setInterval(refreshRecipes, 12000);
+    return () => window.clearInterval(timer);
+  }, [household?.id, currentUserEmail, userName]);
+
+  // Live updates from other household members appear in the activity feed
+  // and refresh this household's recipe board.
+  useEffect(() => {
+    if (!household?.id) return undefined;
+
+    const handler = async (event) => {
+      if (event.type === HouseholdEvent.System) return;
+      if (!event.value || event.value.householdId !== household.id) return;
+
+      const texts = {
+        [HouseholdEvent.RecipeAdded]: `added a new recipe: ${event.value.name}.`,
+        [HouseholdEvent.RecipeDeleted]: `removed the recipe: ${event.value.name}.`,
+        [HouseholdEvent.RecipeUpdated]: `updated the recipe: ${event.value.name}.`,
+        [HouseholdEvent.AllergensChanged]: 'updated their allergens.',
+      };
+
+      if (texts[event.type]) {
+        setActivity((prev) => [{ who: event.from, text: texts[event.type] }, ...prev].slice(0, 6));
+      }
+
+      if (event.type !== HouseholdEvent.AllergensChanged) {
+        try {
+          const res = await fetch(`/api/households/${household.id}/recipes`);
+          if (res.ok) setRecipes(await res.json());
+        } catch (error) {
+          console.error('Could not refresh household recipes after a live update:', error);
+        }
+      }
+    };
+
+    HouseholdNotifier.addHandler(handler);
+    return () => HouseholdNotifier.removeHandler(handler);
+  }, [household?.id]);
+
+  async function markHouseholdAlertRead(alertId) {
+    if (!household) return;
+    try {
+      const res = await fetch(`/api/households/${household.id}/alerts/${alertId}/read`, { method: 'POST' });
+      if (!res.ok) return;
+      setHouseholdAlerts((current) => current.map((alert) => alert.id === alertId ? { ...alert, read: true } : alert));
+    } catch {
+      // Keep it unread in the UI if the service cannot save the read state.
+    }
+  }
 
   useEffect(() => {
     async function loadGoals() {
@@ -158,45 +717,165 @@ export function Dashboard({ userName }) {
     loadFoodLog();
   }, []);
 
+  async function handleProposeRecipeChanges(recipe, changes) {
+    if (!household) return { ok: false, message: 'No household is selected for this recipe.' };
+    try {
+      const res = await fetch(`/api/households/${household.id}/recipes/${recipe.id}/proposals`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ changes }),
+      });
+      const body = await readApiResponse(res);
+      if (!res.ok) return { ok: false, message: body.msg || 'Could not submit this proposal.' };
+      if (!body.recipe) return { ok: false, message: 'The service did not return a saved proposal. Restart the API service and try again.' };
+      setRecipes((current) => current.map((item) => item.id === body.recipe.id ? body.recipe : item));
+      setActivity((current) => [{ who: userName || 'You', text: `proposed a change to ${recipe.name}.` }, ...current].slice(0, 6));
+      return { ok: true };
+    } catch {
+      return { ok: false, message: 'Could not reach the API service to submit this proposal. Check that the service is running, then try again.' };
+    }
+  }
+
+  async function handleVoteOnProposal(recipe, proposalId, approve) {
+    if (!household) return { ok: false, message: 'No household is selected for this recipe.' };
+    try {
+      const res = await fetch(`/api/households/${household.id}/recipes/${recipe.id}/proposals/${proposalId}/votes`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ approve }),
+      });
+      const body = await readApiResponse(res);
+      if (!res.ok) return { ok: false, message: body.msg || 'Could not save your vote.' };
+      if (!body.recipe) return { ok: false, message: 'The service did not return the saved vote. Restart the API service and try again.' };
+      setRecipes((current) => current.map((item) => item.id === body.recipe.id ? body.recipe : item));
+      setActivity((current) => [{ who: userName || 'You', text: `voted on a change to ${recipe.name}.` }, ...current].slice(0, 6));
+      return { ok: true };
+    } catch {
+      return { ok: false, message: 'Could not reach the API service to save your vote. Check that the service is running, then try again.' };
+    }
+  }
+
+  async function handleApplyApprovedProposal(recipe, proposal) {
+    if (!household) return { ok: false, message: 'No household is selected for this recipe.' };
+    try {
+      const byIndex = new Map(proposal.changes.map((change) => [change.index, change]));
+      const ingredients = recipe.ingredients.flatMap((ingredient, index) => {
+        const change = byIndex.get(index);
+        if (!change || change.action === 'ignore') return [ingredient];
+        if (change.action === 'omit') return [];
+        return [change.replacement];
+      });
+      if (ingredients.length === 0) return { ok: false, message: 'A recipe must keep at least one ingredient.' };
+      const body = {};
+      const ingredientListChanged = ingredients.length !== recipe.ingredients.length
+        || ingredients.some((ingredient, index) => ingredient !== recipe.ingredients[index]);
+      if (ingredientListChanged) {
+        const nutritionData = await fetchRecipeNutrition(ingredients);
+        body.totals = nutritionData.totals;
+      }
+      const res = await fetch(`/api/households/${household.id}/recipes/${recipe.id}/proposals/${proposal.id}/apply`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const responseBody = await readApiResponse(res);
+      if (!res.ok) return { ok: false, message: responseBody.msg || 'Could not apply the approved changes.' };
+      if (!responseBody.id) return { ok: false, message: 'The service did not return the updated recipe. Restart the API service and try again.' };
+      setRecipes((current) => current.map((item) => item.id === responseBody.id ? responseBody : item));
+      setActivity((current) => [{ who: userName || 'You', text: `applied an approved change to ${recipe.name}.` }, ...current].slice(0, 6));
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, message: error.message || 'Could not apply the approved changes.' };
+    }
+  }
+
+  async function handleUploadRecipePhoto(recipe, file) {
+    if (!household) return { ok: false, message: 'No household is selected for this recipe.' };
+    try {
+      const form = new FormData();
+      form.append('photo', file);
+      const res = await fetch(`/api/households/${household.id}/recipes/${recipe.id}/photo`, { method: 'POST', body: form });
+      const body = await res.json();
+      if (!res.ok) return { ok: false, message: body.msg || 'Could not upload the recipe photo.' };
+      setRecipes((current) => current.map((item) => item.id === body.id ? body : item));
+      return { ok: true };
+    } catch {
+      return { ok: false, message: 'Could not upload the recipe photo. Please check your connection.' };
+    }
+  }
+
+  async function handleRemoveRecipePhoto(recipe) {
+    if (!household) return { ok: false, message: 'No household is selected for this recipe.' };
+    try {
+      const res = await fetch(`/api/households/${household.id}/recipes/${recipe.id}/photo`, { method: 'DELETE' });
+      const body = res.status === 204 ? null : await res.json();
+      if (!res.ok) return { ok: false, message: body?.msg || 'Could not remove the recipe photo.' };
+      setRecipes((current) => current.map((item) => item.id === recipe.id ? body : item));
+      return { ok: true };
+    } catch {
+      return { ok: false, message: 'Could not remove the recipe photo. Please check your connection.' };
+    }
+  }
+
   async function handleAddRecipe(e) {
     e.preventDefault();
-    if (!recipeName.trim() || !recipeIngredients.trim() || !household) return;
+    if (!recipeName.trim() || !recipeIngredients.trim()) return;
+    if (!household) {
+      setRecipeError('Create or join a household in your Profile before adding a recipe.');
+      return;
+    }
 
     const lines = recipeIngredients
       .split('\n')
       .map((line) => line.trim())
       .filter(Boolean);
-
-    const { totals, unknownCount } = calculateNutritionTotals(lines);
-
-    const draft = {
-      name: recipeName,
-      image: null,
-      sodium: totals.sodiumMg,
-      calories: totals.calories,
-      extraNutrition:
-        unknownCount > 0 ? `${unknownCount} ingredient(s) not yet in our nutrition database` : '',
-      nutritionDetails: { sugarG: totals.sugarG, fiberG: totals.fiberG, proteinG: totals.proteinG, fatG: totals.fatG },
-      substitutes: [],
-      ingredients: lines,
-    };
-
+    setIsAddingRecipe(true);
+    setRecipeError('');
     try {
+      const nutritionData = await fetchRecipeNutrition(lines);
+      const { totals } = nutritionData;
+      const draft = {
+        name: recipeName.trim(),
+        image: null,
+        sodium: totals.sodiumMg,
+        calories: totals.calories,
+        nutritionDetails: {
+          sugarG: totals.sugarG,
+          fiberG: totals.fiberG,
+          proteinG: totals.proteinG,
+          fatG: totals.fatG,
+        },
+        substitutes: [],
+        ingredients: lines,
+      };
       const res = await fetch(`/api/households/${household.id}/recipes`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(draft),
       });
-      if (res.ok) {
-        const saved = await res.json();
-        setRecipes((prev) => [...prev, saved]);
+      const responseBody = await res.json();
+      if (!res.ok) {
+        throw new Error(responseBody.msg || `Could not add the recipe (server returned ${res.status}).`);
       }
-    } catch {
-      // Service unreachable — the recipe isn't added.
+      const saved = responseBody;
+      setRecipes((prev) => [...prev, saved]);
+      setActivity((prev) => [{ who: userName || 'You', text: `added a new recipe: ${saved.name}.` }, ...prev].slice(0, 6));
+      if (HouseholdNotifier.socket.readyState === WebSocket.OPEN) {
+        HouseholdNotifier.broadcastEvent(userName || 'You', HouseholdEvent.RecipeAdded, {
+          householdId: household.id,
+          name: saved.name,
+        });
+      } else {
+        console.warn('Recipe was saved, but its live household notification could not be sent because the WebSocket is not connected.');
+      }
+      setRecipeName('');
+      setRecipeIngredients('');
+    } catch (error) {
+      console.error('Recipe nutrition lookup or add request failed:', error);
+      setRecipeError(error.message || 'Could not add the recipe. Please check your connection and try again.');
+    } finally {
+      setIsAddingRecipe(false);
     }
-    setActivity((prev) => [{ who: userName || 'You', text: `added a new recipe: ${recipeName}.` }, ...prev].slice(0, 6));
-    setRecipeName('');
-    setRecipeIngredients('');
   }
 
   async function handleDeleteRecipe(recipe) {
@@ -206,9 +885,43 @@ export function Dashboard({ userName }) {
       if (res.ok) {
         setRecipes((prev) => prev.filter((r) => r.id !== recipe.id));
         setActivity((prev) => [{ who: userName || 'You', text: `removed the recipe: ${recipe.name}.` }, ...prev].slice(0, 6));
+        if (HouseholdNotifier.socket.readyState === WebSocket.OPEN) {
+          HouseholdNotifier.broadcastEvent(userName || 'You', HouseholdEvent.RecipeDeleted, {
+            householdId: household.id,
+            name: recipe.name,
+          });
+        } else {
+          console.warn('Recipe was deleted, but its live household notification could not be sent because the WebSocket is not connected.');
+        }
       }
     } catch {
       // Service unreachable — the recipe stays.
+    }
+  }
+
+  async function handleSaveRecipe(updatedRecipe) {
+    if (!household) {
+      return { ok: false, message: 'No household is selected for this recipe.' };
+    }
+
+    try {
+      const res = await fetch(`/api/households/${household.id}/recipes/${updatedRecipe.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(updatedRecipe),
+      });
+      if (!res.ok) {
+        console.error(`Recipe update failed with status ${res.status}.`);
+        return { ok: false, message: `Could not save the recipe (server returned ${res.status}). Please try again.` };
+      }
+
+      const saved = await res.json();
+      setRecipes((prev) => prev.map((recipe) => recipe.id === saved.id ? saved : recipe));
+      setActivity((prev) => [{ who: userName || 'You', text: `edited the recipe: ${saved.name}.` }, ...prev].slice(0, 6));
+      return { ok: true };
+    } catch (error) {
+      console.error('Recipe update request failed:', error);
+      return { ok: false, message: 'Could not save the recipe. Please check your connection and try again.' };
     }
   }
 
@@ -217,7 +930,10 @@ export function Dashboard({ userName }) {
     ...recipes.map((r) => recipeNutrition(r)),
     ...foodLog.filter((f) => f.date === today).map((f) => f.nutrition),
   ];
-  const sum = (key) => allNutrition.reduce((s, n) => s + (n[key] || 0), 0);
+  const hasUnrecordedRecipeNutrition = recipes.some((recipe) =>
+    Object.values(recipeNutrition(recipe)).some((value) => !Number.isFinite(value))
+  );
+  const sum = (key) => allNutrition.reduce((s, n) => s + (Number.isFinite(n[key]) ? n[key] : 0), 0);
   const nutrientTotals = [
     { nutrient: 'Sodium (mg)', label: 'Sodium', unit: 'mg', total: sum('sodiumMg') },
     { nutrient: 'Calories (kcal)', label: 'Calories', unit: ' kcal', total: sum('calories') },
@@ -232,18 +948,116 @@ export function Dashboard({ userName }) {
   const fmt = (n) => Number(n.toFixed(1)).toLocaleString('en-US');
 
   return (
-    <main className="flex-1 max-w-5xl mx-auto w-full p-4 md:p-8 flex flex-col gap-8">
-      <div>
-        <h2 className="text-xl md:text-2xl">Household Dashboard</h2>
-        <p className="italic">Household: <span id="household-name">{household ? household.name : 'None yet — create or join one in your Profile'}</span></p>
+    <main className="dashboard-page flex-1 max-w-5xl mx-auto w-full p-4 md:p-8 flex flex-col gap-8">
+      <div className="dashboard-heading">
+        <h2 className="sticker-title text-xl md:text-2xl">Household Dashboard</h2>
+        <p className="household-label">Household: <span id="household-name">{household ? household.name : 'None yet — create or join one in your Profile'}</span></p>
       </div>
+
+      {household && (
+        <section className="card flex flex-col gap-3" aria-labelledby="household-safety-heading">
+          <h3 id="household-safety-heading" className="text-lg font-bold">Household safety profiles</h3>
+          {rosterLoadState === 'loading' && <p role="status">Loading member profiles…</p>}
+          {rosterLoadState === 'error' && (
+            <p role="status">Household profiles could not be loaded. Safety checks may be incomplete.</p>
+          )}
+          {rosterLoadState === 'loaded' && flagMembers.length === 0 && (
+            <p>No household member profiles are available.</p>
+          )}
+          {rosterLoadState === 'loaded' && flagMembers.length > 0 && (
+            <ul className="household-profile-grid">
+              {flagMembers.map((member) => (
+                <li className="household-profile-card" key={member.email}>
+                  <h4 className="font-bold">{member.name}</h4>
+                  <dl className="household-profile-details">
+                    <div>
+                      <dt><span className="flagged">Severe allergies</span></dt>
+                      <dd>{member.severe.length > 0 ? member.severe.join(', ') : 'None listed'}</dd>
+                    </div>
+                    <div>
+                      <dt><span className="flagged-caution">Mild allergies</span></dt>
+                      <dd>{member.mild.length > 0 ? member.mild.join(', ') : 'None listed'}</dd>
+                    </div>
+                    <div>
+                      <dt><span className="flagged-caution">Intolerances</span></dt>
+                      <dd>{member.caution.length > 0 ? member.caution.join(', ') : 'None listed'}</dd>
+                    </div>
+                    <div>
+                      <dt><span className="flagged-dietary">Dietary preferences</span></dt>
+                      <dd>{member.preferences.length > 0 ? member.preferences.join(', ') : 'None listed'}</dd>
+                    </div>
+                  </dl>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
+
+      {household && (
+        <section className="household-alerts" aria-labelledby="household-alerts-heading">
+          <h3 id="household-alerts-heading" className="text-lg font-bold">
+            Safety profile alerts{householdAlerts.some((alert) => !alert.read)
+              ? ` (${householdAlerts.filter((alert) => !alert.read).length} unread)`
+              : ''}
+          </h3>
+          <p>Allergy and restriction changes can affect household recipe and Lookup flags.</p>
+          {householdAlerts.length === 0 ? (
+            <p>No recent household profile changes.</p>
+          ) : (
+            <ul className="household-alert-list">
+              {householdAlerts.map((alert) => {
+                const actor = flagMembers.find((member) => member.email === alert.actorEmail)?.name || alert.actorEmail;
+                return (
+                  <li className={alert.read ? 'household-alert-read' : 'household-alert-unread'} key={alert.id}>
+                    <div>
+                      <strong>{actor}</strong> updated their allergy or restriction profile.
+                      <ul className="list-disc list-inside">
+                        {alert.changes.map((change, index) => (
+                          <li key={`${change.name}-${index}`}>
+                            {change.action === 'added'
+                              ? `Added ${change.level?.toLowerCase() || 'restriction'}: ${change.name}`
+                              : change.action === 'removed'
+                                ? `Removed ${change.level?.toLowerCase() || 'restriction'}: ${change.name}`
+                                : `Changed ${change.previousName}${change.previousLevel ? ` (${change.previousLevel.toLowerCase()})` : ''} to ${change.name} (${change.level?.toLowerCase() || 'updated'})`}
+                          </li>
+                        ))}
+                      </ul>
+                      <time dateTime={alert.createdAt}>{new Date(alert.createdAt).toLocaleString()}</time>
+                    </div>
+                    {!alert.read && (
+                      <button type="button" className="btn btn-secondary" onClick={() => markHouseholdAlertRead(alert.id)}>
+                        Mark read
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      )}
 
       <section className="flex flex-col gap-4">
         <h3 className="text-lg font-bold">Recipes</h3>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div className="recipe-grid grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {recipes.map((recipe) => (
-            <RecipeCard key={recipe.id} recipe={recipe} members={flagMembers} goals={goals} onDelete={handleDeleteRecipe} />
+            <RecipeCard
+              key={recipe.id}
+              recipe={recipe}
+              members={flagMembers}
+              profilesLoaded={rosterLoadState === 'loaded'}
+              goals={goals}
+              currentUserEmail={currentUserEmail}
+              onDelete={handleDeleteRecipe}
+              onSave={handleSaveRecipe}
+              onPropose={handleProposeRecipeChanges}
+              onVoteProposal={handleVoteOnProposal}
+              onApplyProposal={handleApplyApprovedProposal}
+              onUploadPhoto={handleUploadRecipePhoto}
+              onRemovePhoto={handleRemoveRecipePhoto}
+            />
           ))}
 
           <article className="card flex flex-col gap-3">
@@ -257,6 +1071,7 @@ export function Dashboard({ userName }) {
                   name="recipeName"
                   placeholder="e.g. Tacos"
                   className="form-input"
+                  required
                   value={recipeName}
                   onChange={(e) => setRecipeName(e.target.value)}
                 />
@@ -273,14 +1088,21 @@ export function Dashboard({ userName }) {
                   onChange={(e) => setRecipeIngredients(e.target.value)}
                 ></textarea>
               </div>
-              <button type="submit" className="btn-primary self-start">Check for allergens</button>
+              {recipeError && <p className="flagged" role="alert">{recipeError}</p>}
+              <button type="submit" className="btn btn-primary self-start" disabled={isAddingRecipe}>
+                {isAddingRecipe ? 'Checking…' : 'Check for allergens'}
+              </button>
             </form>
           </article>
         </div>
       </section>
 
-      <section className="card flex flex-col gap-4">
+      <section className="card goal-card flex flex-col gap-4">
         <h3 className="text-lg font-bold">Today's Nutrition{userName ? ` — ${userName}` : ''}</h3>
+        <p className="nutrition-basis">Recipe totals count each ingredient line as 100 g using its USDA SR Legacy match; food log entries use their saved nutrition values.</p>
+        {hasUnrecordedRecipeNutrition && (
+          <p className="nutrition-basis">Some saved recipes have no stored nutrition values; daily totals include recorded values only.</p>
+        )}
         {goalRows.length === 0 ? (
           <p className="substitute">Set nutrition goals in your Profile and this panel will track your progress toward them.</p>
         ) : (
@@ -295,10 +1117,18 @@ export function Dashboard({ userName }) {
                 <p>
                   {row.label}: <span className="flagged-caution">{fmt(row.total)}{row.unit}</span> of your {fmt(amount)}{row.unit}/day {isLimit ? 'limit' : 'goal'}
                 </p>
-                <div className="w-full rounded" style={{ backgroundColor: 'rgba(20, 33, 61, 0.15)' }}>
+                <div
+                  className="goal-track"
+                  role="progressbar"
+                  aria-label={`${row.label} daily ${isLimit ? 'limit' : 'goal'}`}
+                  aria-valuemin={0}
+                  aria-valuemax={amount}
+                  aria-valuenow={Math.min(row.total, amount)}
+                  aria-valuetext={`${fmt(row.total)} of ${fmt(amount)}${row.unit}`}
+                >
                   <div
-                    className="h-4 rounded"
-                    style={{ width: `${pct}%`, backgroundColor: isLimit && over > 0 ? '#ff6b6b' : '#2ec4b6' }}
+                    className={`goal-fill${isLimit && over > 0 ? ' is-over' : ''}`}
+                    style={{ width: `${pct}%` }}
                   ></div>
                 </div>
                 <p className="substitute">

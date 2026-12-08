@@ -41,7 +41,7 @@ export function Login({ setUserName }) {
       <p className="text-base leading-relaxed italic">
         Allergen Audit helps you and your household manage individual allergens
         and dietary restrictions, flag unsafe ingredients in recipes, and check
-        packaged or fast food items on the go.
+        packaged food by name or barcode.
       </p>
 
       <form className="card flex flex-col gap-3 max-w-sm" onSubmit={handleSubmit}>
@@ -72,10 +72,10 @@ export function Login({ setUserName }) {
           />
         </div>
         {error && <p className="flagged">{error}</p>}
-        <button type="submit" className="btn-primary self-start">Login</button>
+        <button type="submit" className="btn btn-primary self-start">Login</button>
       </form>
 
-      <p>New here? <NavLink to="register" className="btn-secondary">Create an account</NavLink></p>
+      <p>New here? <NavLink to="register" className="btn btn-secondary">Create an account</NavLink></p>
     </main>
   );
 }

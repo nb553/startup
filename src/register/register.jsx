@@ -74,10 +74,10 @@ export function Register({ setUserName }) {
           />
         </div>
         {error && <p className="flagged">{error}</p>}
-        <button type="submit" className="btn-primary self-start">Create Account</button>
+        <button type="submit" className="btn btn-primary self-start">Create Account</button>
       </form>
 
-      <p>Already have an account? <NavLink to="" className="btn-secondary">Log in</NavLink></p>
+      <p>Already have an account? <NavLink to="" className="btn btn-secondary">Log in</NavLink></p>
     </main>
   );
 }

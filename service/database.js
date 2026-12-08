@@ -6,6 +6,7 @@ const client = new MongoClient(url);
 const db = client.db('startup');
 const userCollection = db.collection('user');
 const householdCollection = db.collection('household');
+const uploadCollection = db.collection('upload');
 
 // This will asynchronously test the connection and exit the process if it fails
 (async function testConnection() {
@@ -58,6 +59,26 @@ async function updateHousehold(household) {
   await householdCollection.updateOne({ id: household.id }, { $set: household });
 }
 
+async function deleteHousehold(id) {
+  await householdCollection.deleteOne({ id });
+}
+
+async function addUpload(upload) {
+  await uploadCollection.insertOne(upload);
+}
+
+function getUpload(id) {
+  return uploadCollection.findOne({ id });
+}
+
+async function deleteUpload(id) {
+  await uploadCollection.deleteOne({ id });
+}
+
+async function deleteHouseholdUploads(householdId) {
+  await uploadCollection.deleteMany({ householdId });
+}
+
 module.exports = {
   getUser,
   getUserByToken,
@@ -69,4 +90,9 @@ module.exports = {
   getHouseholdByCode,
   addHousehold,
   updateHousehold,
+  deleteHousehold,
+  addUpload,
+  getUpload,
+  deleteUpload,
+  deleteHouseholdUploads,
 };

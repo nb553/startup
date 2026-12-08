@@ -3,3 +3,4 @@ node_modules
 dbConfig.json
 
 foods.db
+service/local-service*.log

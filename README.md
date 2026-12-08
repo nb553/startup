@@ -18,7 +18,7 @@ Allergen Audit is a personalized allergen and dietary restrictions recipe manage
 
 ### Elevator pitch
 
-Most health acts are too rigid and focused on mainstream diet plans to properly accommodate real world medical restrictions and allergies. This platform gives users the freedom to configure it to their individual allergy and medical profiles, manage household dietary needs in a collaboratory setting, filter recipes with subsitutions, and break down fast food items' ingredients on the go. This helps minimize frequent label checking and safe eating for all household members.  
+Most health apps are too rigid and focused on mainstream diet plans to properly accommodate real-world medical restrictions and allergies. This platform lets users configure individual allergy and medical profiles, manage household dietary needs collaboratively, filter recipes with substitutions, and check packaged foods against household profiles. This helps minimize frequent label checking and supports safe eating for all household members.
  
 _Altered my description a bit to become a nicer elevator pitch_
 
@@ -32,7 +32,7 @@ The first image is just a rough sketch of what a household dashboard will look l
  
  The second image is also just a bare bones profile to show a user's profile with there allergies and other households they are a part of.  
  
- The third image is the look up page if the user is out eating and needs to look up if a food is safe. If a packaged food is missing its label you can take a picture to search it, or manually search it and it will pull up the ingredients list. The bottom image is pulled from the Taco Bell allergen menu, so the application will quickly pull this up when searched. 
+ The third image is an early lookup-page concept. The current lookup supports packaged-food name and barcode searches.
 
 ```mermaid
 sequenceDiagram
@@ -50,7 +50,7 @@ _Drew this up in figma_
 
 - **Personalized Allergy Profiles:** Custom configuration to meed vast medical needs and allergies rather than generic highlighters lumped into health apps.  
 - **Sync Households:** Multi-profile sharing that allows families to share allergen needs and collaborate instantly when meal planning.  
-- **Smart Ingredient and Search Engine:** Filters and flags ingregients and suggests substitutes safe across the household. Search third party public ingredient list for fast food or unknown packaged goods.  
+- **Smart Ingredient and Search Engine:** Filters and flags ingredients and suggests substitutes safe across the household. Search packaged foods and review their ingredient lists.
 
 _Added key features of the application_  
 
@@ -60,12 +60,12 @@ I am going to use the required technologies in the following ways:
 
 - **HTML** - This is where the structure comes in and the basic layout for navigating allergy profiles and recipe manager pages. There will be 4 pages: login, a main dashboard displaying your allergies and household, recipe manager, and lookup tools.
 - **CSS** - The actual look of the interface. Visual and contrasting indicators for various profile's allergens and substitutes, clean and simple style, and a responsive interace for mobile and desktop. 
-- **React** - This manages the interactivity of the application. Easy user transition between main dashboard, household profiles, recipe editors, and fast food lookup. Will handle login, profile and household setup, displaying other household members and their profiles. React to each other's profiles and substitutes. 
-- **Service** - Works in the background to look for third party ingredient lists, saving user preferences, authentications, updating profiles, filtering recipes with substitutes, managing household members. 
+- **React** - This manages the interactivity of the application. Easy user transition between main dashboard, household profiles, recipe editors, and packaged food lookup. Will handle login, profile and household setup, displaying other household members and their profiles. React to each other's profiles and substitutes.
+- **Service** - Looks up packaged-food ingredients and handles user preferences, authentication, profile updates, recipe filtering, and household membership.
 - **DB/Login** - What will store all this data, including a profile's restrictions, save household members and their profiles, and save substitutions.
 - **WebSocket** - Real time connection when multiple household members adds a recipe, adds substitutes, or adds allergens to profile.   
  
- _Added these representations for the app. A lot of it is saving profiles, real time alerts and editing, and funneling public allergen menus for fast food and or brand products_
+ _Added these representations for the app. A lot of it is saving profiles, real time alerts and editing, and checking packaged food ingredient lists._
 
 
 ## 🚀 Specification Deliverable
@@ -158,14 +158,18 @@ For this deliverable I did the following. I checked the box `[x]` and added a de
 - [x] **Stores data in MongoDB** - The startup service stores its application data in MongoDB Atlas. service/database.js connects with the mongodb driver using the credentials in dbConfig.json (kept out of Git and carried to the server by deployService.sh), and service/index.js reads and writes households and their recipes, along with each user's allergens and nutrition goals, through that module instead of in-memory arrays. I verified it locally by registering an account, adding an allergen, and letting the dashboard create a household, then restarting the service and confirming everything was still there, and verified it again after deploying to production.
 - [x] **Stores credentials in MongoDB** - User credentials are stored in the MongoDB user collection. Registration inserts a user document with the email, a bcrypt-hashed password, and an auth token; login reads the document, checks the password, and saves a new token back to it; logout removes the token from the document so the old cookie no longer authenticates.
 
+### Image storage decision
+
+Profile and recipe images use Multer for multipart uploads and are stored as base64 data in a separate MongoDB `upload` collection, with only the upload ID referenced by the user or recipe. This keeps images persistent across deployments: `deployService.sh` deletes and recreates the service directory, so local server-disk uploads would be lost. MongoDB storage also avoids introducing an S3 bucket and credentials for this app. Uploads accept JPEG, PNG, or WebP files up to 2 MB, and image access is restricted to the owner or the recipe's household.
+
 
 ## 🚀 WebSocket deliverable
 
 For this deliverable I did the following. I checked the box `[x]` and added a description for things I completed.
 
-- [ ] I completed the prerequisites for this deliverable (Simon deployed, GitHub link, Git commits)
-- [ ] **Backend listens for WebSocket connection** - I did not complete this part of the deliverable.
-- [ ] **Frontend makes WebSocket connection** - I did not complete this part of the deliverable.
-- [ ] **Data sent over WebSocket connection** - I did not complete this part of the deliverable.
-- [ ] **WebSocket data displayed** - I did not complete this part of the deliverable.
-- [ ] **Application is fully functional** - I did not complete this part of the deliverable.
+- [x] I completed the prerequisites for this deliverable (Simon deployed, GitHub link, Git commits) - Simon WebSocket is deployed to my production environment, my application displays my name with a link to my GitHub repository, and my work is committed to GitHub in separate commits for the service, the Vite configuration, and the frontend.
+- [x] **Backend listens for WebSocket connection** - service/peerProxy.js creates a WebSocketServer and attaches it to the HTTP server in service/index.js. It forwards every message it receives to all connected clients except the sender, and it pings clients every 10 seconds and terminates connections that stop responding so dead connections do not pile up.
+- [x] **Frontend makes WebSocket connection** - src/shared/householdNotifier.js opens a WebSocket connection to /ws when it is imported and manages sending and receiving events. During development, vite.config.js proxies /ws requests to ws://localhost:4000 so the connection reaches my service.
+- [x] **Data sent over WebSocket connection** - The Dashboard broadcasts an event when a recipe is added or deleted, and the Profile broadcasts an event when my allergens are saved. Every event carries the sender's name, the event type, the household id, and the recipe name when the event is about a recipe.
+- [x] **WebSocket data displayed** - The Dashboard registers a handler with the notifier. When an event arrives from another member of my household, it is displayed in the Household Activity feed and the recipe board refreshes immediately without reloading the page. Events from other households are ignored.
+- [x] **Application is fully functional** - The activity feed shows real actions taken by real household members in real time, and recipes and allergen changes propagate to other members live. There are no mocks or placeholder features.
