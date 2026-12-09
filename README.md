@@ -160,7 +160,7 @@ For this deliverable I did the following. I checked the box `[x]` and added a de
 
 ### Image storage decision
 
-Profile and recipe images use Multer for multipart uploads and are stored as base64 data in a separate MongoDB `upload` collection, with only the upload ID referenced by the user or recipe. This keeps images persistent across deployments: `deployService.sh` deletes and recreates the service directory, so local server-disk uploads would be lost. MongoDB storage also avoids introducing an S3 bucket and credentials for this app. Uploads accept JPEG, PNG, or WebP files up to 2 MB, and image access is restricted to the owner or the recipe's household.
+Profile and recipe images use Multer for multipart uploads and are stored as base64 data in a separate MongoDB `upload` collection, with only the upload ID referenced by the user or recipe. This keeps images persistent across deployments because they live in MongoDB rather than on the server's filesystem. `deployService.sh` also preserves the service directory, including the local food database and installed dependencies. MongoDB storage avoids introducing an S3 bucket and credentials for this app. Uploads accept JPEG, PNG, or WebP files up to 2 MB, and image access is restricted to the owner or the recipe's household.
 
 
 ## 🚀 WebSocket deliverable
