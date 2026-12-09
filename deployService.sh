@@ -74,7 +74,7 @@ node_version=$(node -v)
 lock_hash=$(sha256sum package-lock.json | awk '{print $1}')
 install_signature="$node_version:$lock_hash"
 installed_signature=$(cat .dependency-install-signature 2>/dev/null || true)
-if [[ ! -d node_modules || ! -f node_modules/better-sqlite3/build/Release/better_sqlite3.node || $installed_signature != "$install_signature" ]]; then
+if [[ ! -d node_modules ]] || ! node -e "require('better-sqlite3')" >/dev/null 2>&1 || [[ $installed_signature != "$install_signature" ]]; then
   install_dir=$(mktemp -d "$HOME/services/.${service}-dependencies.XXXXXX")
   cleanup_install() {
     rm -rf -- "$install_dir"
