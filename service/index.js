@@ -666,8 +666,37 @@ apiRouter.post('/households/:id/recipes', verifyAuth, async (req, res) => {
     res.status(400).send({ msg: 'Choose a person who belongs to this household' });
     return;
   }
+  if (!Array.isArray(req.body.ingredients) || req.body.ingredients.length === 0
+    || req.body.ingredients.some((ingredient) => typeof ingredient !== 'string' || !ingredient.trim())) {
+    res.status(400).send({ msg: 'Add at least one ingredient' });
+    return;
+  }
+  const ingredientAmounts = Array.isArray(req.body.ingredientAmounts)
+    ? req.body.ingredientAmounts
+    : Array(req.body.ingredients.length).fill('');
+  if (ingredientAmounts.length !== req.body.ingredients.length
+    || ingredientAmounts.some((amount) => typeof amount !== 'string')) {
+    res.status(400).send({ msg: 'Ingredient amounts must match the ingredient lines' });
+    return;
+  }
+  const instructions = typeof req.body.instructions === 'string' ? req.body.instructions.trim() : '';
+  const alternativeOfId = typeof req.body.alternativeOfId === 'string' ? req.body.alternativeOfId : '';
+  const alternativeParent = alternativeOfId
+    ? household.recipes.find((item) => item.id === alternativeOfId)
+    : null;
+  if (alternativeOfId && !alternativeParent) {
+    res.status(404).send({ msg: 'The original recipe for this alternative was not found' });
+    return;
+  }
+  const id = uuid.v4();
+  const familyId = alternativeParent ? (alternativeParent.familyId || alternativeParent.id) : id;
+  const versionLabel = alternativeParent && typeof req.body.versionLabel === 'string'
+    ? req.body.versionLabel.trim().slice(0, 60)
+    : 'Original';
   const recipe = {
-    id: uuid.v4(),
+    id,
+    familyId,
+    versionLabel: versionLabel || 'Alternative',
     name: req.body.name,
     createdBy: req.user.email,
     forMemberEmail,
@@ -680,6 +709,8 @@ apiRouter.post('/households/:id/recipes', verifyAuth, async (req, res) => {
     ingredientDecisions: Array.isArray(req.body.ingredientDecisions) ? req.body.ingredientDecisions : [],
     ingredientProducts: Array.isArray(req.body.ingredientProducts) ? req.body.ingredientProducts : [],
     ingredients: req.body.ingredients,
+    ingredientAmounts,
+    instructions,
   };
 
   household.recipes.push(recipe);
@@ -731,8 +762,18 @@ apiRouter.put('/households/:id/recipes/:recipeId', verifyAuth, async (req, res) 
   const nextIngredients = Array.isArray(req.body.ingredients) ? req.body.ingredients : previousIngredients;
   const ingredientListChanged = previousIngredients.length !== nextIngredients.length
     || nextIngredients.some((ingredient, index) => ingredient !== previousIngredients[index]);
+  const nextIngredientAmounts = Array.isArray(req.body.ingredientAmounts)
+    ? req.body.ingredientAmounts
+    : ingredientListChanged ? Array(nextIngredients.length).fill('') : (recipe.ingredientAmounts || Array(previousIngredients.length).fill(''));
+  if (nextIngredientAmounts.length !== nextIngredients.length
+    || nextIngredientAmounts.some((amount) => typeof amount !== 'string')) {
+    res.status(400).send({ msg: 'Ingredient amounts must match the ingredient lines' });
+    return;
+  }
   recipe.name = req.body.name;
   recipe.ingredients = nextIngredients;
+  recipe.ingredientAmounts = nextIngredientAmounts;
+  if (typeof req.body.instructions === 'string') recipe.instructions = req.body.instructions.trim();
   recipe.sodium = req.body.sodium;
   recipe.calories = req.body.calories;
   recipe.extraNutrition = req.body.extraNutrition;
@@ -785,7 +826,7 @@ apiRouter.post('/households/:id/recipes/:recipeId/proposals', verifyAuth, async 
       || recipe.ingredients[change.index] !== change.ingredient
       || seenIndexes.has(change.index)
       || !['replace', 'omit', 'ignore'].includes(change.action)
-      || (change.action === 'replace' && (typeof change.replacement !== 'string' || !change.replacement.trim()))) {
+      || (change.action === 'replace' && (typeof change.replacement !== 'string' || !change.replacement.trim() || change.replacement.trim().length > 120))) {
       res.status(400).send({ msg: 'One or more proposed ingredient actions are invalid or outdated' });
       return;
     }
@@ -795,6 +836,7 @@ apiRouter.post('/households/:id/recipes/:recipeId/proposals', verifyAuth, async 
       ingredient: change.ingredient,
       action: change.action,
       ...(change.action === 'replace' ? { replacement: change.replacement.trim() } : {}),
+      ...(change.action === 'replace' && change.custom === true ? { custom: true } : {}),
     });
   }
   const proposal = {
@@ -882,6 +924,13 @@ apiRouter.post('/households/:id/recipes/:recipeId/proposals/:proposalId/apply', 
     if (change.action === 'omit') return [];
     return [change.replacement];
   });
+  const ingredientAmounts = recipe.ingredients.flatMap((_ingredient, index) => {
+    const change = byIndex.get(index);
+    if (!change || change.action === 'ignore' || change.action === 'replace') {
+      return [recipe.ingredientAmounts?.[index] || ''];
+    }
+    return [];
+  });
   const ingredientProducts = recipe.ingredients.flatMap((_ingredient, index) => {
     const change = byIndex.get(index);
     if (!change || change.action === 'ignore') return [recipe.ingredientProducts?.[index] || null];
@@ -917,6 +966,7 @@ apiRouter.post('/households/:id/recipes/:recipeId/proposals/:proposalId/apply', 
     proposalId: proposal.id,
   }));
   recipe.ingredients = ingredients;
+  recipe.ingredientAmounts = ingredientAmounts;
   recipe.ingredientProducts = ingredientProducts;
   recipe.ingredientDecisions = [
     ...(recipe.ingredientDecisions || []).filter((previous) =>

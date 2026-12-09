@@ -297,6 +297,12 @@ h4 {
   accent-color: var(--teal);
 }
 
+.ingredient-custom-input {
+  width: 100%;
+  max-width: 30rem;
+  margin-left: 1.35rem;
+}
+
 .ingredient-review-actions {
   display: flex;
   flex-wrap: wrap;
@@ -311,6 +317,61 @@ h4 {
   color: var(--navy);
   font-size: 0.85rem;
   font-weight: 700;
+}
+
+.recipe-card-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.recipe-card-heading > div:first-child {
+  min-width: 0;
+}
+
+.recipe-card-heading h4,
+.recipe-card-heading p {
+  margin: 0 0 0.3rem;
+}
+
+.recipe-version-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-width: 8rem;
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+.recipe-expand-button {
+  flex: 0 0 auto;
+}
+
+.recipe-card-details {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  min-width: 0;
+}
+
+.recipe-instructions {
+  padding-top: 0.5rem;
+  border-top: 1px solid rgba(20, 33, 61, 0.15);
+}
+
+.recipe-instructions h5 {
+  margin: 0 0 0.35rem;
+}
+
+.recipe-instructions li {
+  margin-bottom: 0.35rem;
+}
+
+.substitution-safety-note {
+  padding: 0.5rem 0.65rem;
+  border-left: 4px solid var(--coral);
+  background: #fff5ed;
 }
 
 .recipe-proposals {

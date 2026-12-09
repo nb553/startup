@@ -1,7 +1,16 @@
 const fareMilkSubstitutions = 'https://www.foodallergy.org/sites/default/files/2025-10/Food%20Allergy%20Patient%20Toolkit%20and%20cover%20-%20English.pdf#page=15';
 const niddkLactoseNutrition = 'https://www.niddk.nih.gov/health-information/digestive-diseases/lactose-intolerance/eating-diet-nutrition';
+const niddkLactoseDifference = 'https://www.niddk.nih.gov/health-information/digestive-diseases/lactose-intolerance/definition-facts';
 const milkSubstitutions = [
-  { ingredient: 'lactose-free milk', label: 'Lactose-free milk (such as Lactaid)', requiresIntolerance: 'lactose', sourceUrl: niddkLactoseNutrition },
+  {
+    ingredient: 'lactose-free milk',
+    label: 'Lactose-free milk (such as Lactaid)',
+    requiresIntolerance: 'lactose',
+    notForAllergy: 'dairy',
+    unavailableMessage: 'Lactaid is still dairy milk; lactose-free milk may help with lactose intolerance, but it is not a substitute for a milk allergy.',
+    allergySourceUrl: niddkLactoseDifference,
+    sourceUrl: niddkLactoseNutrition,
+  },
   { ingredient: 'oat milk', label: 'Oat milk', sourceUrl: fareMilkSubstitutions },
   { ingredient: 'soy milk', label: 'Soy milk', sourceUrl: fareMilkSubstitutions },
   { ingredient: 'almond milk', label: 'Almond milk', sourceUrl: fareMilkSubstitutions },
@@ -116,6 +125,11 @@ export const ingredientKnowledge = {
   chicken: {
     what: 'Chicken',
     vegan: 'mismatch',
+  },
+  egg: {
+    what: 'Chicken egg',
+    substitutionNote: 'Duck, quail, and other bird eggs can cross-react with chicken egg. The app does not suggest them as automatic replacements for an egg allergy. Choose a recipe-specific egg-free option with an allergist and check its label.',
+    substitutionSourceUrl: 'https://www.foodallergy.org/living-food-allergy/food-allergy-essentials/common-allergens/egg',
   },
   chocolate: {
     what: 'Chocolate / cacao',

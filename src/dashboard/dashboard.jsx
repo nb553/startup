@@ -61,10 +61,55 @@ function keepMatchingProductLinks(previousIngredients, nextIngredients, productL
   });
 }
 
-function RecipeCard({ recipe, householdName, householdCode, members, profilesLoaded, goals, currentUserEmail, onDelete, onSave, onPropose, onVoteProposal, onApplyProposal, onUploadPhoto, onRemovePhoto }) {
+function parseIngredientDraft(text) {
+  const lines = String(text || '').split('\n').map((line) => line.trim()).filter(Boolean);
+  const parsed = lines.map((line) => {
+    const divider = line.indexOf('|');
+    if (divider < 0) return { amount: '', ingredient: line };
+    return {
+      amount: line.slice(0, divider).trim(),
+      ingredient: line.slice(divider + 1).trim(),
+    };
+  }).filter((line) => line.ingredient);
+  return {
+    ingredients: parsed.map((line) => line.ingredient),
+    ingredientAmounts: parsed.map((line) => line.amount),
+  };
+}
+
+function recipeIngredientDraft(recipe) {
+  return (recipe.ingredients || []).map((ingredient, index) => {
+    const amount = recipe.ingredientAmounts?.[index];
+    return amount ? `${amount} | ${ingredient}` : ingredient;
+  }).join('\n');
+}
+
+function groupRecipeFamilies(recipes) {
+  const grouped = new Map();
+  for (const recipe of recipes) {
+    const familyId = recipe.familyId || recipe.id;
+    if (!grouped.has(familyId)) grouped.set(familyId, []);
+    grouped.get(familyId).push(recipe);
+  }
+  return [...grouped.entries()].map(([familyId, versions]) => ({
+    familyId,
+    versions: versions.slice().sort((a, b) => {
+      if (a.id === familyId) return -1;
+      if (b.id === familyId) return 1;
+      return String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
+    }),
+  }));
+}
+
+function RecipeCard({ versions, householdName, householdCode, members, profilesLoaded, goals, currentUserEmail, onDelete, onSave, onAddAlternative, onPropose, onVoteProposal, onApplyProposal, onUploadPhoto, onRemovePhoto }) {
+  const [selectedVersionId, setSelectedVersionId] = useState(versions[0]?.id || '');
+  const recipe = versions.find((version) => version.id === selectedVersionId) || versions[0];
+  const [isExpanded, setIsExpanded] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [editName, setEditName] = useState(recipe.name);
-  const [editIngredients, setEditIngredients] = useState(recipe.ingredients.join('\n'));
+  const [editIngredients, setEditIngredients] = useState(recipeIngredientDraft(recipe));
+  const [editInstructions, setEditInstructions] = useState(recipe.instructions || '');
+  const [alternativeLabel, setAlternativeLabel] = useState('Alternative version');
   const [editForMemberEmail, setEditForMemberEmail] = useState(recipe.forMemberEmail || '');
   const [saveError, setSaveError] = useState('');
   const [isSaving, setIsSaving] = useState(false);
@@ -75,44 +120,53 @@ function RecipeCard({ recipe, householdName, householdCode, members, profilesLoa
   const nutrition = recipeNutrition(recipe);
   const hasOpenProposal = (recipe.proposals || []).some((proposal) => ['pending', 'approved'].includes(proposal.status));
 
-  async function handleEditSubmit(e) {
-    e.preventDefault();
+  async function prepareEditedRecipe() {
     const name = editName.trim();
-    const ingredients = editIngredients
-      .split('\n')
-      .map((line) => line.trim())
-      .filter(Boolean);
-    if (!name || ingredients.length === 0) return;
+    const { ingredients, ingredientAmounts } = parseIngredientDraft(editIngredients);
+    if (!name || ingredients.length === 0) throw new Error('Add a recipe name and at least one ingredient.');
 
+    const nutritionData = await fetchRecipeNutrition(ingredients);
+    const { totals } = nutritionData;
+    return {
+      ...recipe,
+      name,
+      ingredients,
+      ingredientAmounts,
+      instructions: editInstructions.trim(),
+      ingredientProducts: keepMatchingProductLinks(
+        recipe.ingredients,
+        ingredients,
+        recipe.ingredientProducts || []
+      ),
+      forMemberEmail: editForMemberEmail || null,
+      ingredientDecisions: ingredients.join('\n') === recipe.ingredients.join('\n')
+        ? (recipe.ingredientDecisions || [])
+        : [],
+      sodium: totals.sodiumMg,
+      calories: totals.calories,
+      nutritionDetails: {
+        sugarG: totals.sugarG,
+        fiberG: totals.fiberG,
+        proteinG: totals.proteinG,
+        fatG: totals.fatG,
+      },
+    };
+  }
+
+  async function handleEditSubmit(e, saveAsAlternative = false) {
+    e.preventDefault();
     setIsSaving(true);
     setSaveError('');
     try {
-      const nutritionData = await fetchRecipeNutrition(ingredients);
-      const { totals } = nutritionData;
-      const updatedRecipe = {
-        ...recipe,
-        name,
-        ingredients,
-        ingredientProducts: keepMatchingProductLinks(
-          recipe.ingredients,
-          ingredients,
-          recipe.ingredientProducts || []
-        ),
-        forMemberEmail: editForMemberEmail || null,
-        ingredientDecisions: ingredients.join('\n') === recipe.ingredients.join('\n')
-          ? (recipe.ingredientDecisions || [])
-          : [],
-        sodium: totals.sodiumMg,
-        calories: totals.calories,
-        nutritionDetails: {
-          sugarG: totals.sugarG,
-          fiberG: totals.fiberG,
-          proteinG: totals.proteinG,
-          fatG: totals.fatG,
-        },
-      };
-      const result = await onSave(updatedRecipe);
+      if (saveAsAlternative && !editInstructions.trim()) {
+        throw new Error('Add cooking steps before saving an alternative recipe.');
+      }
+      const updatedRecipe = await prepareEditedRecipe();
+      const result = saveAsAlternative
+        ? await onAddAlternative(recipe, updatedRecipe, alternativeLabel.trim() || 'Alternative version')
+        : await onSave(updatedRecipe);
       if (result.ok) {
+        if (saveAsAlternative && result.recipe?.id) setSelectedVersionId(result.recipe.id);
         setIsEditing(false);
         setPendingIngredientDecisions({});
       } else {
@@ -128,9 +182,12 @@ function RecipeCard({ recipe, householdName, householdCode, members, profilesLoa
 
   function startEditing() {
     setEditName(recipe.name);
-    setEditIngredients(recipe.ingredients.join('\n'));
+    setEditIngredients(recipeIngredientDraft(recipe));
+    setEditInstructions(recipe.instructions || '');
+    setAlternativeLabel('Alternative version');
     setEditForMemberEmail(recipe.forMemberEmail || '');
     setSaveError('');
+    setIsExpanded(true);
     setIsEditing(true);
   }
 
@@ -158,6 +215,7 @@ function RecipeCard({ recipe, householdName, householdCode, members, profilesLoa
         ingredient: decision.ingredient,
         action: decision.action,
         ...(decision.replacement ? { replacement: decision.replacement } : {}),
+        ...(decision.custom ? { custom: true } : {}),
       }));
       const result = await onPropose(recipe, proposedChanges);
       if (result.ok) {
@@ -221,8 +279,45 @@ function RecipeCard({ recipe, householdName, householdCode, members, profilesLoa
 
   return (
     <article className="card flex flex-col gap-2">
-      {householdName && <p className="text-xs font-bold">Household: {householdName}{householdCode ? ` · invite ${householdCode}` : ''}</p>}
-      {isEditing ? (
+      <div className="recipe-card-heading">
+        <div>
+          {householdName && <p className="text-xs font-bold">Household: {householdName}{householdCode ? ` · invite ${householdCode}` : ''}</p>}
+          <h4 className="font-bold">{recipe.name}</h4>
+          {!isEditing && (
+            <p className="text-sm italic">
+              For: {recipe.forMemberEmail
+                ? members.find((member) => member.email === recipe.forMemberEmail)?.name || recipe.forMemberEmail
+                : Object.prototype.hasOwnProperty.call(recipe, 'forMemberEmail') ? 'Everyone in this household' : 'Not specified'}
+              {' · '}Added by: {recipe.createdBy
+                ? members.find((member) => member.email === recipe.createdBy)?.name || recipe.createdBy
+                : 'not recorded'}
+            </p>
+          )}
+        </div>
+        {versions.length > 1 && (
+          <label className="recipe-version-picker">
+            <span>Version</span>
+            <select className="form-input" value={recipe.id} disabled={isEditing} onChange={(event) => setSelectedVersionId(event.target.value)}>
+              {versions.map((version) => (
+                <option key={version.id} value={version.id}>
+                  {version.id === (version.familyId || version.id) ? 'Original' : (version.versionLabel || 'Alternative')}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        <button
+          type="button"
+          className="btn btn-secondary recipe-expand-button"
+          aria-expanded={isExpanded}
+          onClick={() => setIsExpanded((expanded) => !expanded)}
+        >
+          {isExpanded ? 'Collapse' : 'Expand'}
+        </button>
+      </div>
+
+      {isExpanded && <div className="recipe-card-details">
+          {isEditing ? (
         <form className="flex flex-col gap-2" onSubmit={handleEditSubmit}>
           <div className="flex flex-col gap-1">
             <label htmlFor={`recipe-name-${recipe.id}`}>Recipe name</label>
@@ -235,13 +330,25 @@ function RecipeCard({ recipe, householdName, householdCode, members, profilesLoa
             />
           </div>
           <div className="flex flex-col gap-1">
-            <label htmlFor={`recipe-ingredients-${recipe.id}`}>Ingredients, one per line</label>
+            <label htmlFor={`recipe-ingredients-${recipe.id}`}>Ingredients (optional amount, then |, then ingredient)</label>
             <textarea
               id={`recipe-ingredients-${recipe.id}`}
               className="form-input"
               value={editIngredients}
               onChange={(e) => setEditIngredients(e.target.value)}
+              placeholder={'1 cup | milk\n2 | eggs\n| salt to taste'}
               required
+            />
+          </div>
+          <div className="flex flex-col gap-1">
+            <label htmlFor={`recipe-instructions-${recipe.id}`}>Steps</label>
+            <textarea
+              id={`recipe-instructions-${recipe.id}`}
+              className="form-input"
+              value={editInstructions}
+              onChange={(event) => setEditInstructions(event.target.value)}
+              placeholder="Write the preparation steps, one per line."
+              rows={5}
             />
           </div>
           <div className="flex flex-col gap-1">
@@ -263,6 +370,13 @@ function RecipeCard({ recipe, householdName, householdCode, members, profilesLoa
             <button type="submit" className="btn btn-primary" disabled={isSaving}>
               {isSaving ? 'Saving…' : 'Save'}
             </button>
+            <label className="flex flex-col gap-1 min-w-48">
+              <span>Alternative name</span>
+              <input className="form-input" value={alternativeLabel} onChange={(event) => setAlternativeLabel(event.target.value)} maxLength={60} />
+            </label>
+            <button type="button" className="btn btn-secondary" disabled={isSaving} onClick={(event) => handleEditSubmit(event, true)}>
+              Save as alternative
+            </button>
             <button
               type="button"
               className="btn btn-secondary"
@@ -273,20 +387,17 @@ function RecipeCard({ recipe, householdName, householdCode, members, profilesLoa
             </button>
           </div>
         </form>
-      ) : (
-        <h4 className="font-bold">{recipe.name}</h4>
+      ) : null}
+      {!isEditing && recipe.instructions && (
+        <section className="recipe-instructions" aria-label={`Steps for ${recipe.name}`}>
+          <h5 className="font-bold">Steps</h5>
+          <ol className="list-decimal list-outside pl-5">
+            {recipe.instructions.split('\n').map((step) => step.trim()).filter(Boolean).map((step, index) => <li key={index}>{step}</li>)}
+          </ol>
+        </section>
       )}
-      {!isEditing && (
-        <p className="text-sm italic">
-          For: {recipe.forMemberEmail
-            ? members.find((member) => member.email === recipe.forMemberEmail)?.name || recipe.forMemberEmail
-            : Object.prototype.hasOwnProperty.call(recipe, 'forMemberEmail') ? 'Everyone in this household' : 'Not specified'}
-          {' · '}Added by: {recipe.createdBy
-            ? members.find((member) => member.email === recipe.createdBy)?.name || recipe.createdBy
-            : 'not recorded'}
-        </p>
-      )}
-      {recipe.image && <img src={recipe.image} alt={recipe.name} className="rounded w-full h-40 object-cover" />}
+      {!isEditing && !recipe.instructions && <p className="nutrition-basis">Steps haven’t been added to this older recipe yet.</p>}
+      {recipe.image && <img src={recipe.image} alt={recipe.name} className="recipe-photo-preview rounded w-full max-h-96 object-contain bg-white" />}
       {!isEditing && <div className="recipe-photo-control">
         <label htmlFor={`recipe-photo-${recipe.id}`} className="font-bold">Recipe photo</label>
         <input
@@ -330,6 +441,7 @@ function RecipeCard({ recipe, householdName, householdCode, members, profilesLoa
 
           return (
             <li key={i}>
+              {recipe.ingredientAmounts?.[i] && <strong>{recipe.ingredientAmounts[i]} </strong>}
               {flags.severe.length > 0 ? (
                 <span className="flagged">{name}</span>
               ) : flags.mild.length > 0 ? (
@@ -411,7 +523,9 @@ function RecipeCard({ recipe, householdName, householdCode, members, profilesLoa
         <div className="ingredient-review-actions">
           {(recipe.proposals || []).length === 0 && proposalError && <p className="flagged" role="alert">{proposalError}</p>}
           {hasOpenProposal && <p>A proposal is already awaiting votes or application for this recipe.</p>}
-          <button type="button" className="btn btn-primary" onClick={saveIngredientDecisions} disabled={isSaving || hasOpenProposal}>
+          {Object.values(pendingIngredientDecisions).some((decision) => decision.custom && !decision.replacement?.trim())
+            && <p className="substitution-safety-note">Enter a replacement ingredient before submitting the custom suggestion.</p>}
+          <button type="button" className="btn btn-primary" onClick={saveIngredientDecisions} disabled={isSaving || hasOpenProposal || Object.values(pendingIngredientDecisions).some((decision) => decision.custom && !decision.replacement?.trim())}>
             {isSaving ? 'Submitting proposal…' : 'Propose selected changes'}
           </button>
           <button type="button" className="btn btn-secondary" onClick={() => setPendingIngredientDecisions({})} disabled={isSaving}>
@@ -440,6 +554,18 @@ function RecipeCard({ recipe, householdName, householdCode, members, profilesLoa
                         : change.action === 'omit'
                           ? `Omit ${change.ingredient}`
                           : `Keep ${change.ingredient} and ignore this suggestion`}
+                      {change.action === 'replace' && change.custom && (() => {
+                        const replacementFlags = getIngredientFlags(change.replacement, { members });
+                        const riskNames = [...new Set([
+                          ...replacementFlags.severe,
+                          ...replacementFlags.mild,
+                          ...replacementFlags.caution,
+                          ...replacementFlags.check,
+                          ...replacementFlags.dietary.mismatch,
+                          ...replacementFlags.dietary.unknown,
+                        ])];
+                        return <p className="substitution-safety-note">Custom replacement; it is not an app-verified safe substitute. Check the complete product label and household profiles before applying.{riskNames.length > 0 ? ` The app also flags it for: ${riskNames.join(', ')}.` : ''}</p>;
+                      })()}
                     </li>
                   ))}
                 </ul>
@@ -486,7 +612,7 @@ function RecipeCard({ recipe, householdName, householdCode, members, profilesLoa
 
       {!isEditing && <div className="mt-2 pt-2 border-t border-[var(--navy)]/10">
         <p className="font-bold text-sm">Nutrition estimate (recipe total)</p>
-        <p className="nutrition-basis">Each ingredient line counts as 100 g using its USDA SR Legacy match.</p>
+        <p className="nutrition-basis">This rough estimate assumes 100 g per ingredient line; listed amounts are saved for cooking but aren’t included in the calculation.</p>
         <ul className="text-sm list-disc list-outside pl-5">
           <li>
             Sodium: {Number.isFinite(nutrition.sodiumMg)
@@ -511,6 +637,7 @@ function RecipeCard({ recipe, householdName, householdCode, members, profilesLoa
           </button>
         </div>
       )}
+      </div>}
     </article>
   );
 }
@@ -577,6 +704,7 @@ function IngredientWhy({ flags }) {
 }
 
 function IngredientSuggestions({ name, flags, members, profilesLoaded, radioName, decision, onChoose }) {
+  const [customReplacement, setCustomReplacement] = useState(decision?.custom ? decision.replacement : '');
   const flagged = flags.severe.length > 0
     || flags.mild.length > 0
     || flags.caution.length > 0
@@ -587,6 +715,10 @@ function IngredientSuggestions({ name, flags, members, profilesLoaded, radioName
 
   const substitutionOptions = flags.entry?.substitutions || [];
   const reviewOptions = substitutionOptions.filter((candidate) => candidate.requiresProductLookup);
+  const unavailableOptions = substitutionOptions.filter((candidate) => candidate.notForAllergy
+    && members.some((member) => [...member.severe, ...member.mild].some((term) =>
+      normalizeAllergenTerm(term) === candidate.notForAllergy
+    )));
   const candidates = substitutionOptions
     .filter((candidate) => !candidate.requiresProductLookup && candidate.ingredient)
     .filter((candidate) => !candidate.requiresIntolerance || members.some((member) =>
@@ -612,6 +744,18 @@ function IngredientSuggestions({ name, flags, members, profilesLoaded, radioName
     <fieldset className="ingredient-suggestions">
       <legend>Review this ingredient</legend>
       <p>Choose an action, then save your selections to update the shared recipe.</p>
+      {flags.entry?.substitutionNote && (
+        <p className="substitution-safety-note">
+          {flags.entry.substitutionNote}{' '}
+          {flags.entry.substitutionSourceUrl && <a href={flags.entry.substitutionSourceUrl} target="_blank" rel="noreferrer">Source</a>}
+        </p>
+      )}
+      {unavailableOptions.map((candidate) => (
+        <p className="substitution-safety-note" key={candidate.label}>
+          {candidate.unavailableMessage}{' '}
+          {(candidate.allergySourceUrl || candidate.sourceUrl) && <a href={candidate.allergySourceUrl || candidate.sourceUrl} target="_blank" rel="noreferrer">Source</a>}
+        </p>
+      ))}
       {candidates.map((candidate) => (
         <label className="ingredient-review-choice" key={candidate.ingredient}>
           <input
@@ -623,6 +767,28 @@ function IngredientSuggestions({ name, flags, members, profilesLoaded, radioName
           <span>Replace with <strong>{candidate.label}</strong>{candidate.sourceUrl && <> (<a href={candidate.sourceUrl} target="_blank" rel="noreferrer">guidance</a>)</>}</span>
         </label>
       ))}
+      <label className="ingredient-review-choice ingredient-custom-choice">
+        <input
+          type="radio"
+          name={radioName}
+          checked={decision?.action === 'replace' && decision?.custom === true}
+          onChange={() => onChoose({ action: 'replace', replacement: customReplacement.trim(), custom: true })}
+        />
+        <span>Suggest a different replacement</span>
+      </label>
+      <input
+        className="form-input ingredient-custom-input"
+        aria-label={`Custom replacement for ${name}`}
+        value={customReplacement}
+        onChange={(event) => {
+          const replacement = event.target.value;
+          setCustomReplacement(replacement);
+          if (decision?.custom) onChoose({ action: 'replace', replacement: replacement.trim(), custom: true });
+        }}
+        maxLength={120}
+        placeholder="Type an ingredient or product"
+      />
+      <p className="substitution-safety-note">Custom suggestions aren’t verified by the app. Household members should check allergy profiles and the full product label before approving or applying one.</p>
       {reviewOptions.map((candidate) => (
         <p key={candidate.label}>Possible replacement to check in Lookup: <strong>{candidate.label}</strong>. The exact product needs a household ingredient check.</p>
       ))}
@@ -661,6 +827,7 @@ export function Dashboard({ userName }) {
   const [goals, setGoals] = useState([]);
   const [recipeName, setRecipeName] = useState('');
   const [recipeIngredients, setRecipeIngredients] = useState('');
+  const [recipeInstructions, setRecipeInstructions] = useState('');
   const [recipeForMemberEmail, setRecipeForMemberEmail] = useState('');
   const [recipeError, setRecipeError] = useState('');
   const [isAddingRecipe, setIsAddingRecipe] = useState(false);
@@ -878,6 +1045,25 @@ export function Dashboard({ userName }) {
 
   async function handleApplyApprovedProposal(recipe, proposal) {
     if (!household) return { ok: false, message: 'No household is selected for this recipe.' };
+    const customSafetyFlags = proposal.changes
+      .filter((change) => change.action === 'replace' && change.custom)
+      .map((change) => ({
+        ingredient: change.replacement,
+        flags: getIngredientFlags(change.replacement, { members: flagMembers }),
+      }))
+      .filter(({ flags }) => flags.severe.length > 0 || flags.mild.length > 0
+        || flags.caution.length > 0 || flags.check.length > 0
+        || flags.dietary.mismatch.length > 0 || flags.dietary.unknown.length > 0);
+    if (customSafetyFlags.length > 0) {
+      const affected = [...new Set(customSafetyFlags.flatMap(({ flags }) => [
+        ...flags.severe, ...flags.mild, ...flags.caution, ...flags.check,
+        ...flags.dietary.mismatch, ...flags.dietary.unknown,
+      ]))];
+      return {
+        ok: false,
+        message: `The app flags a custom replacement for ${affected.join(', ')}. Review it in Lookup and choose a replacement that clears the household profile checks before applying.`,
+      };
+    }
     try {
       const byIndex = new Map(proposal.changes.map((change) => [change.index, change]));
       const ingredients = recipe.ingredients.flatMap((ingredient, index) => {
@@ -940,20 +1126,17 @@ export function Dashboard({ userName }) {
 
   async function handleAddRecipe(e) {
     e.preventDefault();
-    if (!recipeName.trim() || !recipeIngredients.trim()) return;
+    const parsedIngredients = parseIngredientDraft(recipeIngredients);
+    if (!recipeName.trim() || parsedIngredients.ingredients.length === 0 || !recipeInstructions.trim()) return;
     if (!household) {
       setRecipeError('Create or join a household in your Profile before adding a recipe.');
       return;
     }
 
-    const lines = recipeIngredients
-      .split('\n')
-      .map((line) => line.trim())
-      .filter(Boolean);
     setIsAddingRecipe(true);
     setRecipeError('');
     try {
-      const nutritionData = await fetchRecipeNutrition(lines);
+      const nutritionData = await fetchRecipeNutrition(parsedIngredients.ingredients);
       const { totals } = nutritionData;
       const draft = {
         name: recipeName.trim(),
@@ -968,7 +1151,9 @@ export function Dashboard({ userName }) {
           fatG: totals.fatG,
         },
         substitutes: [],
-        ingredients: lines,
+        ingredients: parsedIngredients.ingredients,
+        ingredientAmounts: parsedIngredients.ingredientAmounts,
+        instructions: recipeInstructions.trim(),
       };
       const res = await fetch(`/api/households/${household.id}/recipes`, {
         method: 'POST',
@@ -992,12 +1177,47 @@ export function Dashboard({ userName }) {
       }
       setRecipeName('');
       setRecipeIngredients('');
+      setRecipeInstructions('');
       setRecipeForMemberEmail('');
     } catch (error) {
       console.error('Recipe nutrition lookup or add request failed:', error);
       setRecipeError(error.message || 'Could not add the recipe. Please check your connection and try again.');
     } finally {
       setIsAddingRecipe(false);
+    }
+  }
+
+  async function handleAddRecipeAlternative(sourceRecipe, alternative, versionLabel) {
+    if (!household) return { ok: false, message: 'No household is selected for this recipe.' };
+    const draft = {
+      ...alternative,
+      id: undefined,
+      familyId: undefined,
+      image: null,
+      versionLabel,
+      alternativeOfId: sourceRecipe.familyId || sourceRecipe.id,
+      proposals: [],
+      ingredientDecisions: [],
+    };
+    try {
+      const res = await fetch(`/api/households/${household.id}/recipes`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(draft),
+      });
+      const body = await readApiResponse(res);
+      if (!res.ok) return { ok: false, message: body.msg || 'Could not save this alternative.' };
+      setRecipes((current) => [...current, body]);
+      setActivity((current) => [{ who: userName || 'You', text: `added an alternative for ${sourceRecipe.name}.` }, ...current].slice(0, 6));
+      if (HouseholdNotifier.socket.readyState === WebSocket.OPEN) {
+        HouseholdNotifier.broadcastEvent(userName || 'You', HouseholdEvent.RecipeAdded, {
+          householdId: household.id,
+          name: sourceRecipe.name,
+        });
+      }
+      return { ok: true, recipe: body };
+    } catch {
+      return { ok: false, message: 'Could not reach the API service to save this alternative.' };
     }
   }
 
@@ -1055,11 +1275,14 @@ export function Dashboard({ userName }) {
   }
 
   const today = new Date().toISOString().slice(0, 10);
+  const originalRecipes = groupRecipeFamilies(recipes).map((family) =>
+    family.versions.find((version) => version.id === family.familyId) || family.versions[0]
+  );
   const allNutrition = [
-    ...recipes.map((r) => recipeNutrition(r)),
+    ...originalRecipes.map((r) => recipeNutrition(r)),
     ...foodLog.filter((f) => f.date === today).map((f) => f.nutrition),
   ];
-  const hasUnrecordedRecipeNutrition = recipes.some((recipe) =>
+  const hasUnrecordedRecipeNutrition = originalRecipes.some((recipe) =>
     Object.values(recipeNutrition(recipe)).some((value) => !Number.isFinite(value))
   );
   const sum = (key) => allNutrition.reduce((s, n) => s + (Number.isFinite(n[key]) ? n[key] : 0), 0);
@@ -1181,10 +1404,10 @@ export function Dashboard({ userName }) {
         <h3 className="text-lg font-bold">Recipes{household ? ` in ${household.name}` : ''}</h3>
 
         <div className="recipe-grid grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {recipes.map((recipe) => (
+          {groupRecipeFamilies(recipes).map((family) => (
             <RecipeCard
-              key={recipe.id}
-              recipe={recipe}
+              key={family.familyId}
+              versions={family.versions}
               householdName={household?.name}
               householdCode={household?.code}
               members={flagMembers}
@@ -1193,6 +1416,7 @@ export function Dashboard({ userName }) {
               currentUserEmail={currentUserEmail}
               onDelete={handleDeleteRecipe}
               onSave={handleSaveRecipe}
+              onAddAlternative={handleAddRecipeAlternative}
               onPropose={handleProposeRecipeChanges}
               onVoteProposal={handleVoteOnProposal}
               onApplyProposal={handleApplyApprovedProposal}
@@ -1218,16 +1442,29 @@ export function Dashboard({ userName }) {
                 />
               </div>
               <div className="flex flex-col gap-1">
-                <label htmlFor="recipe-ingredients">Ingredients</label>
+                <label htmlFor="recipe-ingredients">Ingredients (optional amount, then |, then ingredient)</label>
                 <textarea
                   id="recipe-ingredients"
                   name="recipeIngredients"
-                  placeholder="One ingredient per line, e.g.&#10;Carrots&#10;Whole milk&#10;Chicken"
+                  placeholder={'One per line: amount | ingredient\n1 cup | milk\n2 | eggs\n| salt to taste'}
                   required
                   className="form-input"
                   value={recipeIngredients}
                   onChange={(e) => setRecipeIngredients(e.target.value)}
                 ></textarea>
+              </div>
+              <div className="flex flex-col gap-1">
+                <label htmlFor="recipe-instructions">Steps</label>
+                <textarea
+                  id="recipe-instructions"
+                  name="recipeInstructions"
+                  placeholder="Write the cooking steps, one per line."
+                  required
+                  rows={5}
+                  className="form-input"
+                  value={recipeInstructions}
+                  onChange={(event) => setRecipeInstructions(event.target.value)}
+                />
               </div>
               <div className="flex flex-col gap-1">
                 <label htmlFor="recipe-for-member">Recipe intended for</label>
@@ -1254,7 +1491,7 @@ export function Dashboard({ userName }) {
 
       <section className="card goal-card flex flex-col gap-4">
         <h3 className="text-lg font-bold">Today's Nutrition{userName ? ` — ${userName}` : ''}</h3>
-        <p className="nutrition-basis">Recipe totals count each ingredient line as 100 g using its USDA SR Legacy match; food log entries use their saved nutrition values.</p>
+        <p className="nutrition-basis">Recipe estimates assume 100 g per ingredient line and do not use the entered cooking amounts; food log entries use saved nutrition values.</p>
         {hasUnrecordedRecipeNutrition && (
           <p className="nutrition-basis">Some saved recipes have no stored nutrition values; daily totals include recorded values only.</p>
         )}
