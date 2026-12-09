@@ -6,7 +6,7 @@ import { Dashboard } from './dashboard/dashboard';
 import { Lookup } from './lookup/lookup';
 import { Profile } from './profile/profile';
 import { Register } from './register/register';
-import { AllergyCard } from './allergy-card/allergy-card';
+import { displayMemberName } from './shared/displayName';
 
 export default function App() {
   return (
@@ -18,16 +18,25 @@ export default function App() {
 
 function AppContent() {
   const [userName, setUserName] = useState(() => localStorage.getItem('userName') || '');
+  const storedEmail = localStorage.getItem('userEmail');
+  const displayUserName = storedEmail ? displayMemberName(storedEmail, userName) : userName;
   const [householdMembers, setHouseholdMembers] = useState([]);
   const navigate = useNavigate();
   const location = useLocation();
 
   useEffect(() => {
     fetch('/api/user/me')
-      .then((res) => {
+      .then(async (res) => {
         if (!res.ok) {
           localStorage.removeItem('userName');
           setUserName('');
+          return;
+        }
+        const account = await res.json();
+        const name = String(account.name || '').trim();
+        if (name) {
+          localStorage.setItem('userName', name);
+          setUserName(name);
         }
       })
       .catch(() => {});
@@ -87,7 +96,7 @@ function AppContent() {
             <h1 className="text-2xl md:text-3xl text-white italic">Allergen Audit</h1>
             {userName && (
               <p className="text-sm text-white/80">
-                Logged in as <b>{userName}</b>{' '}
+                Logged in as <b>{displayUserName}</b>{' '}
                 <button onClick={logout} className="logout-link underline text-white/80 ml-2 bg-transparent border-0 p-0 cursor-pointer">
                   (log out)
                 </button>
@@ -97,8 +106,9 @@ function AppContent() {
               <ul className="household-roster" aria-label="Household members">
                 {householdMembers.map((member, index) => {
                   const email = member.email || '';
-                  const accountEmail = localStorage.getItem('userEmail');
-                  const label = email === accountEmail && userName ? userName : member.name || email;
+                  const label = email === storedEmail && userName
+                    ? userName
+                    : displayMemberName(email, member.name);
                   const initials = (label || email)
                     .split(/[\s@._-]+/)
                     .filter(Boolean)
@@ -123,7 +133,6 @@ function AppContent() {
               <li><NavLink to="/dashboard" className={({ isActive }) => (isActive ? 'current-page' : '')}>Dashboard</NavLink></li>
               <li><NavLink to="/profile" className={({ isActive }) => (isActive ? 'current-page' : '')}>Profile</NavLink></li>
               <li><NavLink to="/lookup" className={({ isActive }) => (isActive ? 'current-page' : '')}>Lookup</NavLink></li>
-              <li><NavLink to="/allergy-card" className={({ isActive }) => (isActive ? 'current-page' : '')}>Allergy Card</NavLink></li>
             </ul>
           </nav>
         </header>
@@ -134,7 +143,7 @@ function AppContent() {
             path='/dashboard'
             element={
               <RequireAuth userName={userName}>
-                <Dashboard userName={userName} />
+                <Dashboard userName={displayUserName} />
               </RequireAuth>
             }
           />
@@ -142,7 +151,7 @@ function AppContent() {
             path='/profile'
             element={
               <RequireAuth userName={userName}>
-                <Profile userName={userName} />
+                <Profile userName={displayUserName} />
               </RequireAuth>
             }
           />
@@ -150,15 +159,7 @@ function AppContent() {
             path='/lookup'
             element={
               <RequireAuth userName={userName}>
-                <Lookup userName={userName} />
-              </RequireAuth>
-            }
-          />
-          <Route
-            path='/allergy-card'
-            element={
-              <RequireAuth userName={userName}>
-                <AllergyCard userName={userName} />
+                <Lookup userName={displayUserName} />
               </RequireAuth>
             }
           />
@@ -167,8 +168,6 @@ function AppContent() {
         </Routes>
 
         <footer className="app-footer p-4 bg-[var(--navy)] border-t-4 border-[var(--teal)] text-center text-white">
-          <span>Natasha Burkart</span>
-          <br />
           <a href="https://github.com/nb553/startup" className="text-[var(--teal)] underline">GitHub</a>
         </footer>
       </div>

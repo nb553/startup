@@ -166,30 +166,6 @@ apiRouter.put('/my/allergens', verifyAuth, async (req, res) => {
   res.send(req.user.allergens);
 });
 
-apiRouter.get('/my/may-contain-level', verifyAuth, (req, res) => {
-  res.send({ level: req.user.mayContainLevel || 'Severe allergy' });
-});
-
-apiRouter.put('/my/may-contain-level', verifyAuth, async (req, res) => {
-  const allowed = ['Severe allergy', 'Caution'];
-  if (!allowed.includes(req.body.level)) {
-    res.status(400).send({ msg: 'Choose Severe allergy or Caution for may-contain cross-contact' });
-    return;
-  }
-  const previous = req.user.mayContainLevel || 'Severe allergy';
-  req.user.mayContainLevel = req.body.level;
-  await DB.updateUser(req.user);
-  if (previous !== req.body.level) {
-    await createHouseholdProfileAlerts(req.user.email, [{
-      action: 'updated',
-      name: 'May contain cross-contact handling',
-      previousLevel: previous,
-      level: req.body.level,
-    }]);
-  }
-  res.send({ level: req.user.mayContainLevel });
-});
-
 async function createHouseholdProfileAlerts(email, changes) {
   const households = await DB.getHouseholds(email);
   for (const household of households) {
@@ -239,7 +215,7 @@ apiRouter.get('/my/goals', verifyAuth, (req, res) => {
 
 // Replace my nutrition goals
 apiRouter.put('/my/goals', verifyAuth, async (req, res) => {
-  const validNutrients = ['Sodium (mg)', 'Calories (kcal)', 'Protein (g)', 'Sugar (g)', 'Fiber (g)', 'Fat (g)'];
+  const validNutrients = ['Sodium (mg)', 'Calories (kcal)', 'Carbs (g)', 'Protein (g)', 'Sugar (g)', 'Fiber (g)', 'Fat (g)'];
   const validTypes = ['Minimum needed per day', 'Maximum limit per day'];
   if (!Array.isArray(req.body) || req.body.some((goal) =>
     !goal || !validNutrients.includes(goal.nutrient) || !validTypes.includes(goal.goalType)
@@ -290,6 +266,110 @@ apiRouter.get('/food/search', verifyAuth, (req, res) => {
   res.send({ candidates: rows });
 });
 
+function recipeAmountGrams(amount, ingredient) {
+  const raw = String(amount || '').trim().toLowerCase();
+  if (!raw) return 100;
+  const match = /^(\d+\s+\d+\/\d+|\d+\/\d+|\d+(?:\.\d+)?)\s*(.*)$/i.exec(raw);
+  if (!match) return 0;
+
+  const quantityText = match[1].trim();
+  const quantity = quantityText.includes(' ')
+    ? Number(quantityText.split(' ')[0]) + Number(quantityText.split(' ')[1].split('/')[0]) / Number(quantityText.split(' ')[1].split('/')[1])
+    : quantityText.includes('/')
+      ? Number(quantityText.split('/')[0]) / Number(quantityText.split('/')[1])
+      : Number(quantityText);
+  const amountText = match[2].trim();
+  const unitMatch = /^(fl\s*oz|fluid\s+ounces?|[a-z.]+)/i.exec(amountText);
+  const unit = (unitMatch?.[1] || '').replace(/\.$/, '').replace(/\s+/g, ' ');
+  const name = ingredient.toLowerCase();
+  const countWeight = () => {
+    if (/\b(egg|eggs)\b/.test(name)) return 50;
+    if (/\b(clove|cloves)\b/.test(name)) return 3;
+    if (/\b(banana|bananas)\b/.test(name)) return 118;
+    if (/\b(apple|apples)\b/.test(name)) return 182;
+    if (/\b(onion|onions)\b/.test(name)) return 110;
+    if (/\b(tomato|tomatoes)\b/.test(name)) return 123;
+    if (/\b(potato|potatoes)\b/.test(name)) return 150;
+    if (/\b(carrot|carrots)\b/.test(name)) return 61;
+    if (/\b(slice|slices|bread)\b/.test(name)) return 30;
+    return 100;
+  };
+  const normalizedUnit = unit.replace(/s$/, '');
+  const weightUnits = { g: 1, gram: 1, kg: 1000, kilogram: 1000, mg: 0.001, oz: 28.3495, ounce: 28.3495, lb: 453.592, lbs: 453.592, pound: 453.592 };
+  if (!unit) {
+    if (/^(?:each|whole|piece|pieces|egg|eggs|clove|cloves|slice|slices)$/.test(quantityText)) return quantity * countWeight();
+    return quantity;
+  }
+  if (weightUnits[normalizedUnit] !== undefined) return quantity * weightUnits[normalizedUnit];
+  if (/^(?:each|whole|piece|egg|clove|slice)$/.test(normalizedUnit)) return quantity * countWeight();
+
+  const volumeMl = {
+    ml: 1, milliliter: 1, l: 1000, liter: 1000,
+    tsp: 4.92892, teaspoon: 4.92892,
+    tbsp: 14.7868, tablespoon: 14.7868,
+    cup: 236.588, 'fl oz': 29.5735, 'fluid ounce': 29.5735, pint: 473.176, quart: 946.353,
+  }[normalizedUnit];
+  if (volumeMl !== undefined) {
+    let density = 1;
+    if (/kosher salt/.test(name)) density = 0.8;
+    else if (/\bsalt\b/.test(name)) density = 1.2;
+    else if (/flour/.test(name)) density = 0.53;
+    else if (/brown sugar/.test(name)) density = 0.93;
+    else if (/sugar/.test(name)) density = 0.85;
+    else if (/butter/.test(name)) density = 0.96;
+    else if (/oil/.test(name)) density = 0.92;
+    else if (/honey/.test(name)) density = 1.42;
+    else if (/peanut butter/.test(name)) density = 1.06;
+    else if (/spice|cinnamon|paprika/.test(name)) density = 0.45;
+    return quantity * volumeMl * density;
+  }
+  return quantity;
+}
+
+function estimateRecipeNutrition(names, amounts = []) {
+  const totals = {
+    calories: 0,
+    sodiumMg: 0,
+    sugarG: 0,
+    fiberG: 0,
+    proteinG: 0,
+    fatG: 0,
+  };
+  const ingredients = names.map((input, index) => {
+    const tokens = input.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+    if (tokens.length === 0) return { input, match: null, nutrition: null };
+
+    const match = tokens.map((token) => `"${token}"*`).join(' AND ');
+    const prefix = `${tokens[0].toUpperCase()}%`;
+    const row = foodDb.prepare(`
+      SELECT i.fdc_id, i.name, i.calories, i.sodium_mg, i.sugar_g,
+             i.fiber_g, i.protein_g, i.fat_g
+      FROM ingredients i
+      JOIN ingredients_fts ON ingredients_fts.rowid = i.fdc_id
+      WHERE ingredients_fts MATCH ?
+      ORDER BY (UPPER(i.name) LIKE ?) DESC, LENGTH(i.name) ASC
+      LIMIT 1
+    `).get(match, prefix);
+
+    if (!row) return { input, match: null, nutrition: null };
+
+    const scale = recipeAmountGrams(amounts[index], input) / 100;
+    const nutrition = {
+      calories: row.calories === null ? null : row.calories * scale,
+      sodiumMg: row.sodium_mg === null ? null : row.sodium_mg * scale,
+      sugarG: row.sugar_g === null ? null : row.sugar_g * scale,
+      fiberG: row.fiber_g === null ? null : row.fiber_g * scale,
+      proteinG: row.protein_g === null ? null : row.protein_g * scale,
+      fatG: row.fat_g === null ? null : row.fat_g * scale,
+    };
+    for (const key of Object.keys(totals)) totals[key] += nutrition[key] ?? 0;
+
+    return { input, match: { fdcId: row.fdc_id, name: row.name }, nutrition };
+  });
+
+  return { ingredients, totals };
+}
+
 apiRouter.post('/food/recipe-nutrition', verifyAuth, (req, res) => {
   if (!foodDb) {
     res.status(503).send({ msg: 'Food database is not loaded on the server' });
@@ -307,56 +387,13 @@ apiRouter.post('/food/recipe-nutrition', verifyAuth, (req, res) => {
     return;
   }
 
-  const totals = {
-    calories: 0,
-    sodiumMg: 0,
-    sugarG: 0,
-    fiberG: 0,
-    proteinG: 0,
-    fatG: 0,
-  };
-  const ingredients = names.map((input) => {
-    const tokens = input.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
-    if (tokens.length === 0) {
-      return { input, match: null, nutrition: null };
-    }
+  const amounts = Array.isArray(req.body.amounts) ? req.body.amounts : Array(names.length).fill('');
+  if (amounts.length !== names.length || amounts.some((amount) => typeof amount !== 'string')) {
+    res.status(400).send({ msg: 'Ingredient amounts must match the ingredient lines' });
+    return;
+  }
 
-    const match = tokens.map((token) => `"${token}"*`).join(' AND ');
-    const prefix = `${tokens[0].toUpperCase()}%`;
-    const row = foodDb.prepare(`
-      SELECT i.fdc_id, i.name, i.calories, i.sodium_mg, i.sugar_g,
-             i.fiber_g, i.protein_g, i.fat_g
-      FROM ingredients i
-      JOIN ingredients_fts ON ingredients_fts.rowid = i.fdc_id
-      WHERE ingredients_fts MATCH ?
-      ORDER BY (UPPER(i.name) LIKE ?) DESC, LENGTH(i.name) ASC
-      LIMIT 1
-    `).get(match, prefix);
-
-    if (!row) {
-      return { input, match: null, nutrition: null };
-    }
-
-    const nutrition = {
-      calories: row.calories,
-      sodiumMg: row.sodium_mg,
-      sugarG: row.sugar_g,
-      fiberG: row.fiber_g,
-      proteinG: row.protein_g,
-      fatG: row.fat_g,
-    };
-    for (const key of Object.keys(totals)) {
-      totals[key] += nutrition[key] ?? 0;
-    }
-
-    return {
-      input,
-      match: { fdcId: row.fdc_id, name: row.name },
-      nutrition,
-    };
-  });
-
-  res.send({ ingredients, totals });
+  res.send(estimateRecipeNutrition(names, amounts));
 });
 
 apiRouter.get('/food/item', verifyAuth, (req, res) => {
@@ -636,7 +673,6 @@ apiRouter.get('/households/:id/allergens', verifyAuth, async (req, res) => {
       email,
       name: user?.name || email,
       allergens: user ? user.allergens : [],
-      mayContainLevel: user?.mayContainLevel || 'Severe allergy',
     });
   }
   res.send(members);
@@ -649,7 +685,26 @@ apiRouter.get('/households/:id/recipes', verifyAuth, async (req, res) => {
     res.status(403).send({ msg: 'Not a member of this household' });
     return;
   }
-  res.send(household.recipes);
+  const recipes = household.recipes.map((recipe) => {
+    if (!foodDb || !Array.isArray(recipe.ingredients) || recipe.ingredients.length === 0) return recipe;
+    const estimate = estimateRecipeNutrition(
+      recipe.ingredients,
+      Array.isArray(recipe.ingredientAmounts) ? recipe.ingredientAmounts : []
+    );
+    return {
+      ...recipe,
+      sodium: estimate.totals.sodiumMg,
+      calories: estimate.totals.calories,
+      nutritionDetails: {
+        ...(recipe.nutritionDetails || {}),
+        sugarG: estimate.totals.sugarG,
+        fiberG: estimate.totals.fiberG,
+        proteinG: estimate.totals.proteinG,
+        fatG: estimate.totals.fatG,
+      },
+    };
+  });
+  res.send(recipes);
 });
 
 // Add a recipe to a household
@@ -1118,7 +1173,6 @@ async function createUser(email, password, name = '') {
     password: passwordHash,
     token: uuid.v4(),
     allergens: [],
-    mayContainLevel: 'Severe allergy',
     goals: [],
     foodLog: []
   };

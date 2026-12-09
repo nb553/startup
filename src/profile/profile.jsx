@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { ingredientKnowledge, normalizeAllergenTerm } from '../shared/ingredientKnowledge';
 import { HouseholdEvent, HouseholdNotifier } from '../shared/householdNotifier';
+import { displayEmailName, displayMemberName, formatProfileTerm } from '../shared/displayName';
 
 const commonAllergens = [
   'Almonds', 'Barley', 'Beef', 'Chicken', 'Chocolate', 'Coconut', 'Corn', 'Dairy',
@@ -60,10 +61,12 @@ function comparableAllergen(value) {
 
 export function Profile({ userName }) {
   const [email, setEmail] = useState(() => localStorage.getItem('userEmail') || '');
-  const displayName = userName || email;
+  const displayName = email ? displayMemberName(email, userName) : userName;
   const [profilePhotoUrl, setProfilePhotoUrl] = useState('');
   const [photoMessage, setPhotoMessage] = useState('');
   const [photoBusy, setPhotoBusy] = useState(false);
+  const [selectedPhotoName, setSelectedPhotoName] = useState('');
+  const profilePhotoInputRef = useRef(null);
 
   useEffect(() => {
     fetch('/api/my/photo')
@@ -75,6 +78,7 @@ export function Profile({ userName }) {
   async function handleProfilePhotoChange(event) {
     const file = event.target.files?.[0];
     if (!file) return;
+    setSelectedPhotoName(file.name);
     setPhotoBusy(true);
     setPhotoMessage('');
     try {
@@ -115,44 +119,6 @@ export function Profile({ userName }) {
   const [allergensLoaded, setAllergensLoaded] = useState(false);
   const [allergenLoadError, setAllergenLoadError] = useState(false);
   const lastSavedAllergens = useRef(null);
-
-  const [mayContainLevel, setMayContainLevel] = useState('Severe allergy');
-  const [mayContainLoaded, setMayContainLoaded] = useState(false);
-  const [mayContainSaving, setMayContainSaving] = useState(false);
-  const [mayContainMessage, setMayContainMessage] = useState('');
-
-  useEffect(() => {
-    fetch('/api/my/may-contain-level')
-      .then((res) => {
-        if (!res.ok) throw new Error('Could not load your cross-contact setting');
-        return res.json();
-      })
-      .then((data) => {
-        setMayContainLevel(data.level === 'Caution' ? 'Caution' : 'Severe allergy');
-        setMayContainLoaded(true);
-      })
-      .catch(() => setMayContainMessage('Cross-contact setting could not be loaded. Refresh before changing it.'));
-  }, []);
-
-  async function saveMayContainLevel(event) {
-    event.preventDefault();
-    setMayContainSaving(true);
-    setMayContainMessage('');
-    try {
-      const res = await fetch('/api/my/may-contain-level', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ level: mayContainLevel }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.msg || 'Could not save the cross-contact setting.');
-      setMayContainMessage('Cross-contact setting saved. Household recipe and Lookup flags will update.');
-    } catch (error) {
-      setMayContainMessage(error.message || 'Could not save the cross-contact setting.');
-    } finally {
-      setMayContainSaving(false);
-    }
-  }
 
   useEffect(() => {
     fetch('/api/my/allergens')
@@ -204,6 +170,7 @@ export function Profile({ userName }) {
   const [goalAmount, setGoalAmount] = useState('');
 
   const [households, setHouseholds] = useState([]);
+  const [householdMemberNames, setHouseholdMemberNames] = useState({});
   const [householdsLoaded, setHouseholdsLoaded] = useState(false);
   const [householdMessage, setHouseholdMessage] = useState('');
   const [editingHouseholdId, setEditingHouseholdId] = useState(null);
@@ -221,6 +188,32 @@ export function Profile({ userName }) {
         setHouseholdsLoaded(true);
       });
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    async function loadHouseholdMemberNames() {
+      const results = await Promise.all(households.map(async (household) => {
+        try {
+          const res = await fetch(`/api/households/${household.id}/allergens`);
+          if (!res.ok) return [];
+          const members = await res.json();
+          return members.map((member) => [
+            `${household.id}:${member.email}`,
+            displayMemberName(
+              member.email,
+              member.email === localStorage.getItem('userEmail') && userName ? userName : member.name
+            ),
+          ]);
+        } catch (error) {
+          console.warn(`Could not load names for household ${household.name}:`, error);
+          return [];
+        }
+      }));
+      if (active) setHouseholdMemberNames(Object.fromEntries(results.flat()));
+    }
+    loadHouseholdMemberNames();
+    return () => { active = false; };
+  }, [households]);
 
   const [newHouseholdName, setNewHouseholdName] = useState('');
   const [joinCode, setJoinCode] = useState('');
@@ -302,6 +295,7 @@ export function Profile({ userName }) {
 
   const [foodName, setFoodName] = useState('');
   const [foodCalories, setFoodCalories] = useState('');
+  const [foodCarbs, setFoodCarbs] = useState('');
   const [foodSodium, setFoodSodium] = useState('');
   const [foodSugar, setFoodSugar] = useState('');
   const [foodFiber, setFoodFiber] = useState('');
@@ -319,6 +313,7 @@ export function Profile({ userName }) {
         date: new Date().toISOString().slice(0, 10),
         nutrition: {
           calories: Number(foodCalories) || 0,
+          carbsG: Number(foodCarbs) || 0,
           sodiumMg: Number(foodSodium) || 0,
           sugarG: Number(foodSugar) || 0,
           fiberG: Number(foodFiber) || 0,
@@ -329,6 +324,7 @@ export function Profile({ userName }) {
     ]);
     setFoodName('');
     setFoodCalories('');
+    setFoodCarbs('');
     setFoodSodium('');
     setFoodSugar('');
     setFoodFiber('');
@@ -522,28 +518,36 @@ export function Profile({ userName }) {
     <main className="flex-1 max-w-4xl mx-auto w-full p-4 md:p-8 flex flex-col gap-8">
       <h2 className="text-xl md:text-2xl">My Profile</h2>
 
-      <section className="card flex flex-col gap-4 items-start">
+      <section className="card flex flex-col gap-4 items-start w-full max-w-md">
         <div className="flex flex-col gap-2">
+          {displayName && <h3 className="text-lg font-bold profile-name-display">{displayName}</h3>}
           <div className="profile-photo-control">
             {profilePhotoUrl && <img className="profile-photo" src={profilePhotoUrl} alt={`${displayName}'s profile`} />}
-            <label htmlFor="profile-photo-upload" className="font-bold">Profile photo</label>
             <input
+              ref={profilePhotoInputRef}
               id="profile-photo-upload"
               type="file"
               accept="image/jpeg,image/png,image/webp"
+              className="sr-only"
               onChange={handleProfilePhotoChange}
               disabled={photoBusy}
             />
-            <p className="text-sm">JPEG, PNG, or WebP; up to 2 MB.</p>
-            {profilePhotoUrl && <button type="button" className="btn btn-secondary self-start" onClick={removeProfilePhoto} disabled={photoBusy}>Remove photo</button>}
+            <div className="flex flex-row flex-wrap gap-2">
+              <button type="button" className="btn btn-secondary self-start" onClick={() => profilePhotoInputRef.current?.click()} disabled={photoBusy}>
+                {profilePhotoUrl ? 'Change photo' : 'Add photo'}
+              </button>
+              {profilePhotoUrl && <button type="button" className="btn btn-secondary self-start" onClick={removeProfilePhoto} disabled={photoBusy}>Remove photo</button>}
+            </div>
+            {selectedPhotoName && <span className="text-sm">{selectedPhotoName}</span>}
             {photoMessage && <p role="status">{photoMessage}</p>}
           </div>
-          {displayName && <h3 className="text-lg font-bold">{displayName}</h3>}
-          {email && <p>{email}</p>}
 
 
           <h4 className="font-bold">Allergens &amp; Restrictions</h4>
           {allergenLoadError && <p role="alert">Your profile could not be loaded. Refresh before changing allergies or restrictions.</p>}
+          {allergensLoaded && allergens.length === 0 ? (
+            <p className="no-allergens-recorded">No allergens recorded</p>
+          ) : (
           <ul className="list-disc list-inside">
             {allergens.map((a) => (
               <li key={a.id}>
@@ -576,13 +580,13 @@ export function Profile({ userName }) {
                   </form>
                 ) : <>
                 {a.level === 'Severe allergy' ? (
-                  <span className="flagged">{a.name}</span>
+                  <span className="flagged">{formatProfileTerm(a.name)}</span>
                 ) : a.level === 'Mild allergy' ? (
-                  <span className="flagged-caution">{a.name}</span>
+                  <span className="flagged-mild">{formatProfileTerm(a.name)}</span>
                 ) : a.level === 'Intolerance' ? (
-                  <span className="flagged-caution">{a.name}</span>
+                  <span className="flagged-caution">{formatProfileTerm(a.name)}</span>
                 ) : (
-                  a.name
+                  formatProfileTerm(a.name)
                 )}{' '}
                 &mdash; {a.level.toLowerCase()}{' '}
                 {findSimilarAllergen(a.name)
@@ -619,6 +623,7 @@ export function Profile({ userName }) {
               </li>
             ))}
           </ul>
+          )}
           {allergenSaveMessage && <p className="text-sm" role="status">{allergenSaveMessage}</p>}
 
           <form className="flex flex-col gap-2 max-w-sm" onSubmit={handleAddAllergen}>
@@ -686,27 +691,6 @@ export function Profile({ userName }) {
             <button type="submit" className="btn btn-primary self-start" disabled={!allergensLoaded}>Save</button>
           </form>
 
-          <form className="cross-contact-setting" onSubmit={saveMayContainLevel}>
-            <fieldset className="border border-[var(--navy)]/20 rounded p-3 flex flex-col gap-2">
-              <legend className="px-1 font-bold">May contain cross-contact</legend>
-              <p>Choose how possible cross-contact is flagged for your profile. Known ingredients still use each allergen’s own severity.</p>
-              <label htmlFor="may-contain-level">Flag as</label>
-              <select
-                id="may-contain-level"
-                className="form-input"
-                value={mayContainLevel}
-                onChange={(event) => setMayContainLevel(event.target.value)}
-                disabled={!mayContainLoaded || mayContainSaving}
-              >
-                <option value="Severe allergy">Severe allergy</option>
-                <option value="Caution">Caution</option>
-              </select>
-              <button type="submit" className="btn btn-secondary self-start" disabled={!mayContainLoaded || mayContainSaving}>
-                {mayContainSaving ? 'Saving…' : 'Save cross-contact setting'}
-              </button>
-              {mayContainMessage && <p role="status">{mayContainMessage}</p>}
-            </fieldset>
-          </form>
         </div>
       </section>
 
@@ -721,7 +705,7 @@ export function Profile({ userName }) {
                   <form className="flex flex-wrap items-center gap-2 my-2" onSubmit={(event) => handleUpdateGoal(event, i)}>
                     <label className="sr-only" htmlFor={`edit-goal-nutrient-${i}`}>Nutrient</label>
                     <select id={`edit-goal-nutrient-${i}`} className="form-input" value={editGoalNutrient} onChange={(event) => setEditGoalNutrient(event.target.value)}>
-                      <option>Sodium (mg)</option><option>Calories (kcal)</option><option>Protein (g)</option>
+                      <option>Sodium (mg)</option><option>Calories (kcal)</option><option>Carbs (g)</option><option>Protein (g)</option>
                       <option>Sugar (g)</option><option>Fiber (g)</option><option>Fat (g)</option>
                     </select>
                     <label className="sr-only" htmlFor={`edit-goal-type-${i}`}>Goal type</label>
@@ -757,6 +741,7 @@ export function Profile({ userName }) {
               >
                 <option>Sodium (mg)</option>
                 <option>Calories (kcal)</option>
+                <option>Carbs (g)</option>
                 <option>Protein (g)</option>
                 <option>Sugar (g)</option>
                 <option>Fiber (g)</option>
@@ -802,7 +787,7 @@ export function Profile({ userName }) {
           <ul className="list-disc list-inside">
             {foodLog.map((f) => (
               <li key={f.id}>
-                {f.name} ({f.date}) &mdash; {f.nutrition.calories} kcal, {f.nutrition.sodiumMg}mg sodium, {f.nutrition.sugarG}g sugar, {f.nutrition.fiberG}g fiber, {f.nutrition.proteinG}g protein, {f.nutrition.fatG}g fat{' '}
+                {f.name} ({f.date}) &mdash; {f.nutrition.calories} kcal, {f.nutrition.carbsG == null ? 'carbs not recorded' : `${f.nutrition.carbsG}g carbs`}, {f.nutrition.sodiumMg}mg sodium, {f.nutrition.sugarG}g sugar, {f.nutrition.fiberG}g fiber, {f.nutrition.proteinG}g protein, {f.nutrition.fatG}g fat{' '}
                 <button
                   type="button"
                   onClick={() => handleRemoveFood(f.id)}
@@ -834,6 +819,10 @@ export function Profile({ userName }) {
               <input type="number" id="food-calories" name="foodCalories" className="form-input" value={foodCalories} onChange={(e) => setFoodCalories(e.target.value)} />
             </div>
             <div className="flex flex-col gap-1">
+              <label htmlFor="food-carbs">Carbs (g)</label>
+              <input type="number" id="food-carbs" name="foodCarbs" className="form-input" value={foodCarbs} onChange={(e) => setFoodCarbs(e.target.value)} />
+            </div>
+            <div className="flex flex-col gap-1">
               <label htmlFor="food-sodium">Sodium (mg)</label>
               <input type="number" id="food-sodium" name="foodSodium" className="form-input" value={foodSodium} onChange={(e) => setFoodSodium(e.target.value)} />
             </div>
@@ -862,9 +851,9 @@ export function Profile({ userName }) {
       <section className="flex flex-col gap-4">
         <h3 className="text-lg font-bold">My Households</h3>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div className="household-cards-grid grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {households.map((household) => (
-            <article key={household.id} className="card">
+            <article key={household.id} className="card household-card">
               {editingHouseholdId === household.id ? (
                 <form className="flex flex-col gap-2 mb-3" onSubmit={(event) => saveHouseholdName(event, household.id)}>
                   <label htmlFor={`edit-household-${household.id}`}>Household name</label>
@@ -881,9 +870,9 @@ export function Profile({ userName }) {
                 </button>
               </>}
               <p className="text-sm italic mb-2">Invite code: {household.code}</p>
-              <ul className="list-disc list-inside">
+              <ul className="list-disc list-inside household-member-list">
                 {household.members.map((member, i) => (
-                  <li key={i}>{member}</li>
+                  <li key={i}>{householdMemberNames[`${household.id}:${member}`] || displayEmailName(member)}</li>
                 ))}
               </ul>
               <button type="button" className="btn btn-secondary mt-3" onClick={() => leaveHousehold(household)}>Leave household</button>

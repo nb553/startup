@@ -7,7 +7,6 @@ const milkSubstitutions = [
     label: 'Lactose-free milk (such as Lactaid)',
     requiresIntolerance: 'lactose',
     notForAllergy: 'dairy',
-    unavailableMessage: 'Lactaid is still dairy milk; lactose-free milk may help with lactose intolerance, but it is not a substitute for a milk allergy.',
     allergySourceUrl: niddkLactoseDifference,
     sourceUrl: niddkLactoseNutrition,
   },
@@ -128,8 +127,6 @@ export const ingredientKnowledge = {
   },
   egg: {
     what: 'Chicken egg',
-    substitutionNote: 'Duck, quail, and other bird eggs can cross-react with chicken egg. The app does not suggest them as automatic replacements for an egg allergy. Choose a recipe-specific egg-free option with an allergist and check its label.',
-    substitutionSourceUrl: 'https://www.foodallergy.org/living-food-allergy/food-allergy-essentials/common-allergens/egg',
   },
   chocolate: {
     what: 'Chocolate / cacao',
@@ -249,19 +246,26 @@ export const ingredientKnowledge = {
 };
 
 export function splitCompositeIngredients(text) {
-  const clean = String(text || '').trim().replace(/^ingredients:\s*/i, '');
+  const clean = String(text || '').trim().replace(/^ingredients?(?:\s+list)?\s*:\s*/i, '');
+  const displayName = (value) => {
+    const trimmed = value.trim();
+    return trimmed.toLowerCase().replace(/(^|[\s/-])([a-z])/g, (_match, prefix, letter) => `${prefix}${letter.toUpperCase()}`);
+  };
   const splitTopLevel = (value) => {
     const segments = [];
     const closing = [];
     let current = '';
-    for (const ch of value) {
+    for (let index = 0; index < value.length; index++) {
+      const ch = value[index];
       if (ch === '(') closing.push(')');
       else if (ch === '[') closing.push(']');
       else if (ch === '{') closing.push('}');
       else if (ch === closing[closing.length - 1]) closing.pop();
-      if ((ch === ',' || ch === ';') && closing.length === 0) {
+      const andMatch = closing.length === 0 ? value.slice(index).match(/^\s+and\s+/i) : null;
+      if (((ch === ',' || ch === ';') && closing.length === 0) || andMatch) {
         segments.push(current);
         current = '';
+        if (andMatch) index += andMatch[0].length - 1;
       } else {
         current += ch;
       }
@@ -274,23 +278,35 @@ export function splitCompositeIngredients(text) {
   const seen = new Set();
   const addStatement = (statement) => {
     for (const segment of splitTopLevel(statement)) {
-      const key = segment.toLowerCase();
-      if (!seen.has(key)) {
-        seen.add(key);
-        output.push(segment);
-      }
+      if (/^(?:contains|may contain|allergen information|ingredients?)\s*:/i.test(segment)) continue;
+      let name = '';
       const groups = [];
       const stack = [];
-      for (let index = 0; index < segment.length; index++) {
-        const ch = segment[index];
-        if (ch === '(' || ch === '[' || ch === '{') {
-          stack.push({ close: ch === '(' ? ')' : ch === '[' ? ']' : '}', start: index + 1 });
+      const opening = { '(': ')', '[': ']', '{': '}' };
+      for (const ch of segment) {
+        if (opening[ch]) {
+          stack.push({ close: opening[ch], content: '' });
         } else if (stack.length > 0 && ch === stack[stack.length - 1].close) {
           const group = stack.pop();
-          groups.push(segment.slice(group.start, index));
+          if (stack.length > 0) stack[stack.length - 1].content += `(${group.content})`;
+          else groups.push(group.content);
+        } else if (stack.length > 0) {
+          stack[stack.length - 1].content += ch;
+        } else {
+          name += ch;
         }
       }
-      groups.forEach(addStatement);
+      const cleanName = displayName(name);
+      const key = cleanName.toLowerCase();
+      if (cleanName && !seen.has(key)) {
+        seen.add(key);
+        output.push(cleanName);
+      }
+      groups.forEach((group) => {
+        if (!/^\s*(?:added\b|used\b|to\b|for\b|as\b|which\b|that\b|helps?\b|provides?\b|serves?\b|processed\b|manufactured\b)/i.test(group)) {
+          addStatement(group);
+        }
+      });
     }
   };
   addStatement(clean);
@@ -402,21 +418,16 @@ function calculateIngredientFlags(rawName, extra, visited) {
     caution = members.filter((m) => hits(m.caution)).map((m) => m.name);
   }
 
-  if (extra.crossContact) {
-    const matchedMembers = members.filter((member) =>
-      severe.includes(member.name) || mild.includes(member.name) || caution.includes(member.name)
-    );
-    severe = matchedMembers
-      .filter((member) => member.mayContainLevel !== 'Caution')
-      .map((member) => member.name);
-    mild = [];
-    caution = matchedMembers
-      .filter((member) => member.mayContainLevel === 'Caution')
-      .map((member) => member.name);
-  }
-
-  const words = (s) =>
-    s.toLowerCase().replace(/s\b/g, '').split(/[^a-z]+/).filter((w) => w.length >= 3);
+  const genericFormWords = new Set([
+    'extract', 'powder', 'flour', 'starch', 'juice', 'concentrate',
+    'flavouring', 'flavoring', 'flavour', 'flavor', 'powdered', 'liquid',
+    'paste', 'oil', 'syrup', 'granule', 'flake', 'ground', 'dried',
+    'dehydrated', 'refined', 'roasted', 'autolyzed', 'hydrolyzed',
+  ]);
+  const words = (s) => s.toLowerCase()
+    .replace(/s\b/g, '')
+    .split(/[^a-z]+/)
+    .filter((word) => word.length >= 3 && !genericFormWords.has(word));
   const looseMatch = (term) => {
     const termWords = words(term);
     return texts.some((k) => {
@@ -435,34 +446,22 @@ function calculateIngredientFlags(rawName, extra, visited) {
   }
 
   const containedParts = [
-    ...splitCompositeIngredients(rawName).slice(1).map((name) => ({ name, possible: false })),
-    ...(entry?.contains || []).map((name) => ({ name, possible: false })),
-    ...(entry?.mayContain || []).map((name) => ({ name, possible: true })),
+    ...splitCompositeIngredients(rawName).slice(1),
+    ...(entry?.contains || []),
   ];
-  const uniqueContainedParts = [...new Map(containedParts.map((part) => [`${part.possible}:${part.name.toLowerCase()}`, part])).values()];
-  const contained = uniqueContainedParts.map(({ name, possible }) => ({
+  const uniqueContainedParts = [...new Map(containedParts.map((name) => [name.toLowerCase(), name])).values()];
+  const contained = uniqueContainedParts.map((name) => ({
     name,
-    possible,
-    flags: calculateIngredientFlags(name, {
-      ...extra,
-      crossContact: possible || extra.crossContact,
-    }, nextVisited),
+    flags: calculateIngredientFlags(name, extra, nextVisited),
   }));
 
   const unionNames = (...lists) => [...new Set(lists.flat())];
   for (const child of contained) {
     const childFlags = child.flags;
-    if (child.possible) {
-      childFlags.severe.forEach((name) => checkSet.add(name));
-      childFlags.mild.forEach((name) => checkSet.add(name));
-      childFlags.caution.forEach((name) => checkSet.add(name));
-      childFlags.check.forEach((name) => checkSet.add(name));
-    } else {
-      severe = unionNames(severe, childFlags.severe);
-      mild = unionNames(mild, childFlags.mild);
-      caution = unionNames(caution, childFlags.caution);
-      childFlags.check.forEach((name) => checkSet.add(name));
-    }
+    severe = unionNames(severe, childFlags.severe);
+    mild = unionNames(mild, childFlags.mild);
+    caution = unionNames(caution, childFlags.caution);
+    childFlags.check.forEach((name) => checkSet.add(name));
   }
 
   const dietary = { mismatch: [], unknown: [], meets: [] };
@@ -473,7 +472,6 @@ function calculateIngredientFlags(rawName, extra, visited) {
       let status = entry?.vegan || classifyVegan(key, ancestorsForDiet);
       if (contained.length > 0 && !entry?.vegan) {
         const childStatus = (child) => {
-          if (child.possible) return 'unknown';
           if (child.flags.dietary.mismatch.includes(member.name)) return 'mismatch';
           if (child.flags.dietary.unknown.includes(member.name)) return 'unknown';
           return 'meets';

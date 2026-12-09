@@ -14,7 +14,9 @@
 
 .body {
   font-family: 'Nunito', sans-serif;
-  background-color: #fff8e6;
+  background-color: #ede6d6;
+  background-image: radial-gradient(#d9cba6 1.6px, transparent 1.7px);
+  background-size: 18px 18px;
   color: var(--navy);
   margin: 0;
   min-height: 100vh;
@@ -135,12 +137,36 @@ h4 {
   transform: rotate(-0.6deg);
 }
 
-.recipe-grid > .card:nth-child(2n) {
-  box-shadow: 8px 8px 0 var(--yellow);
+.recipe-grid {
+  align-items: start;
+  grid-auto-rows: max-content;
 }
 
-.recipe-grid > .card:last-child {
-  box-shadow: 8px 8px 0 var(--coral);
+.recipe-grid > .card {
+  width: 100%;
+  min-width: 0;
+  align-self: start;
+}
+
+.recipe-add-card {
+  box-shadow: 8px 8px 0 var(--teal);
+}
+
+.household-card {
+  padding: 1.5rem;
+}
+
+.household-cards-grid {
+  align-items: start;
+}
+
+.household-cards-grid > .household-card {
+  align-self: start;
+}
+
+.household-member-list li {
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .btn {
@@ -235,6 +261,7 @@ h4 {
 
 .household-profile-grid {
   display: grid;
+  align-items: start;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
   gap: 1rem;
   list-style: none;
@@ -245,6 +272,7 @@ h4 {
 .household-profile-card {
   display: flex;
   flex-direction: column;
+  align-self: start;
   gap: 0.8rem;
   padding: 1rem;
   border: 1.5px solid var(--navy);
@@ -298,9 +326,10 @@ h4 {
 }
 
 .ingredient-custom-input {
+  box-sizing: border-box;
   width: 100%;
-  max-width: 30rem;
-  margin-left: 1.35rem;
+  max-width: 100%;
+  margin-left: 0;
 }
 
 .ingredient-review-actions {
@@ -360,8 +389,10 @@ h4 {
   border-top: 1px solid rgba(20, 33, 61, 0.15);
 }
 
-.recipe-instructions h5 {
+.recipe-instructions summary {
   margin: 0 0 0.35rem;
+  cursor: pointer;
+  font-weight: 900;
 }
 
 .recipe-instructions li {
@@ -416,48 +447,14 @@ h4 {
   font-weight: 800;
 }
 
-.household-alerts {
-  display: flex;
-  flex-direction: column;
-  gap: 0.55rem;
-  padding: 1rem;
-  border: 2px solid var(--coral);
-  border-radius: 16px;
-  background: #fff5ed;
+.recipe-proposal-summary {
+  cursor: pointer;
 }
 
-.household-alerts > p {
-  margin: 0;
-}
-
-.household-alert-list {
-  display: grid;
-  gap: 0.55rem;
-}
-
-.household-alert-list > li {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 0.75rem;
-  padding: 0.75rem;
-  border-radius: 10px;
-  background: #fffdf7;
-}
-
-.household-alert-unread {
-  border-left: 5px solid var(--coral);
-}
-
-.household-alert-read {
-  border-left: 5px solid rgba(20, 33, 61, 0.2);
-}
-
-.household-alert-list time {
-  display: block;
-  margin-top: 0.3rem;
-  color: #46516a;
-  font-size: 0.8rem;
+.recipe-ingredient-removed {
+  color: #687080;
+  opacity: 0.55;
+  text-decoration: line-through;
 }
 
 .ingredient-why {
@@ -480,225 +477,6 @@ h4 {
   margin: 0.35rem 0 0;
 }
 
-.allergy-card-controls {
-  align-items: flex-start;
-}
-
-.allergy-card-print {
-  width: min(100%, 7.5in);
-  margin: 0 auto 1rem;
-  padding: 1rem;
-  border: 3px solid var(--navy);
-  border-radius: 18px;
-  background: #fffdf7;
-  box-shadow: 7px 7px 0 var(--teal);
-  color: var(--navy);
-}
-
-.allergy-card-heading {
-  padding-bottom: 0.65rem;
-  border-bottom: 2px solid var(--navy);
-}
-
-.allergy-card-heading h2 {
-  margin: 0.2rem 0;
-  font-size: 1.5rem;
-  font-weight: 900;
-  overflow-wrap: anywhere;
-}
-
-.allergy-card-heading p {
-  margin: 0.2rem 0;
-}
-
-.allergy-card-eyebrow {
-  color: #46516a;
-  font-size: 0.75rem;
-  font-weight: 800;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-
-.allergy-card-members {
-  display: grid;
-  gap: 0.7rem;
-  margin-top: 0.7rem;
-}
-
-.allergy-card-household .allergy-card-members {
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-}
-
-.allergy-card-member {
-  min-width: 0;
-  padding: 0.65rem;
-  border: 1px solid rgba(20, 33, 61, 0.3);
-  border-radius: 12px;
-  break-inside: avoid;
-}
-
-.allergy-card-member-name {
-  margin: 0 0 0.4rem;
-  font-size: 1.05rem;
-  font-weight: 900;
-  overflow-wrap: anywhere;
-}
-
-.allergy-card-section {
-  margin-top: 0.45rem;
-  padding: 0.35rem 0.5rem;
-  border-left: 4px solid var(--navy);
-  background: rgba(20, 33, 61, 0.04);
-  break-inside: avoid;
-}
-
-.allergy-card-section h3 {
-  margin: 0;
-  font-size: 0.83rem;
-  font-weight: 900;
-  text-transform: uppercase;
-}
-
-.allergy-card-section ul {
-  margin: 0.2rem 0 0;
-  padding-left: 1.1rem;
-  font-weight: 750;
-  overflow-wrap: anywhere;
-}
-
-.allergy-card-section p {
-  margin: 0.15rem 0 0;
-  color: #46516a;
-  font-size: 0.8rem;
-}
-
-.allergy-card-severe {
-  border-color: #b42323;
-  background: #fff0f0;
-}
-
-.allergy-card-severe h3 {
-  color: #9d1d1d;
-}
-
-.allergy-card-mild,
-.allergy-card-intolerance {
-  border-color: #b25a00;
-  background: #fff5e6;
-}
-
-.allergy-card-mild h3,
-.allergy-card-intolerance h3 {
-  color: #884400;
-}
-
-.allergy-card-restrictions {
-  border-color: #168578;
-  background: #e8fbf8;
-}
-
-.allergy-card-restrictions h3 {
-  color: #075f57;
-}
-
-.allergy-card-footer {
-  margin-top: 0.65rem;
-  padding-top: 0.45rem;
-  border-top: 1px solid rgba(20, 33, 61, 0.25);
-  color: #46516a;
-  font-size: 0.72rem;
-  text-align: center;
-}
-
-.allergy-card-individual {
-  max-width: 4in;
-  min-height: 6in;
-}
-
-@media print {
-  @page {
-    size: letter portrait;
-    margin: 0.35in;
-  }
-
-  body * {
-    visibility: hidden !important;
-  }
-
-  .allergy-card-page,
-  .allergy-card-print,
-  .allergy-card-print * {
-    visibility: visible !important;
-  }
-
-  .allergy-card-controls,
-  .allergy-card-page > p {
-    display: none !important;
-  }
-
-  .allergy-card-page {
-    position: static !important;
-    display: block !important;
-    width: 100% !important;
-    max-width: none !important;
-    margin: 0 !important;
-    padding: 0 !important;
-  }
-
-  .allergy-card-print {
-    position: absolute;
-    top: 0.35in;
-    left: 50%;
-    width: 4in;
-    margin: 0;
-    padding: 0.28in;
-    border-radius: 0.12in;
-    box-shadow: none;
-    transform: translateX(-50%);
-    print-color-adjust: exact;
-    -webkit-print-color-adjust: exact;
-  }
-
-  .allergy-card-household {
-    width: 7.8in;
-    min-height: 9.8in;
-    transform: translateX(-50%);
-  }
-
-  .allergy-card-household .allergy-card-members {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 0.1in;
-  }
-
-  .allergy-card-member {
-    padding: 0.1in;
-  }
-
-  .allergy-card-heading h2 {
-    font-size: 16pt;
-  }
-
-  .allergy-card-section {
-    margin-top: 0.06in;
-    padding: 0.05in 0.08in;
-  }
-
-  .allergy-card-section h3 {
-    font-size: 7.5pt;
-  }
-
-  .allergy-card-section ul,
-  .allergy-card-section p {
-    font-size: 8pt;
-  }
-}
-
-@media (max-width: 520px) {
-  .household-alert-list > li {
-    flex-direction: column;
-  }
-}
-
 .dashboard-page > .dashboard-heading {
   margin-bottom: 0.25rem;
 }
@@ -709,6 +487,8 @@ h4 {
 }
 
 .goal-track {
+  position: relative;
+  box-sizing: border-box;
   width: 100%;
   height: 18px;
   overflow: hidden;
@@ -717,15 +497,63 @@ h4 {
   background: #eee7d2;
 }
 
-.goal-fill {
+.goal-segments {
+  display: flex;
+  width: 100%;
   height: 100%;
-  border-radius: 999px;
-  background: var(--teal);
+  overflow: hidden;
+}
+
+.goal-segment {
+  flex: 0 0 auto;
+  height: 100%;
   transition: width 350ms ease;
 }
 
-.goal-fill.is-over {
-  background: var(--coral);
+.goal-marker {
+  position: absolute;
+  z-index: 2;
+  top: -2px;
+  bottom: -2px;
+  width: 3px;
+  transform: translateX(-50%);
+  background: var(--navy);
+}
+
+.goal-overrun {
+  position: absolute;
+  inset-block: 0;
+  background: repeating-linear-gradient(
+    135deg,
+    rgb(220 78 69 / 78%) 0,
+    rgb(220 78 69 / 78%) 5px,
+    rgb(255 255 255 / 35%) 5px,
+    rgb(255 255 255 / 35%) 9px
+  );
+}
+
+.nutrition-source-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.85rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.8rem;
+}
+
+.nutrition-source-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.nutrition-source-swatch {
+  width: 0.7rem;
+  height: 0.7rem;
+  flex: 0 0 auto;
+  border: 1px solid var(--navy);
+  border-radius: 2px;
 }
 
 .nutrition-basis {
@@ -754,6 +582,25 @@ h4 {
 
 .form-input:focus {
   border-color: var(--teal);
+}
+
+.member-name-pill,
+.profile-name-display,
+.recipe-name-display {
+  background-color: #14213d !important;
+  color: #ede6d6 !important;
+}
+
+.recipe-add-section {
+  margin-top: 0.75rem;
+  padding-top: 1.25rem;
+  border-top: 3px solid rgba(20, 33, 61, 0.2);
+}
+
+.no-allergens-recorded {
+  margin: 0;
+  background: #a3d977;
+  color: #14213d;
 }
 
 .activity-feed {
@@ -799,6 +646,8 @@ nav a.current-page {
 
 .flagged,
 .flagged-caution,
+.flagged-mild,
+.no-allergens-recorded,
 .check-source,
 .flagged-dietary,
 .dietary-unknown,
@@ -813,6 +662,36 @@ nav a.current-page {
   transform: rotate(-1deg);
 }
 
+.household-profile-details .flagged,
+.household-profile-details .flagged-caution,
+.household-profile-details .flagged-mild,
+.no-allergens-recorded {
+  box-shadow: 3px 3px 0 var(--navy);
+}
+
+.allergen-flag-list {
+  display: grid;
+  gap: 0.25rem;
+  width: 100%;
+}
+
+.allergen-flag {
+  display: flex;
+  box-sizing: border-box;
+  width: 100%;
+  transform: none;
+}
+
+.lookup-bottom-tag {
+  display: inline-grid;
+  width: 100%;
+}
+
+.lookup-declared-flags {
+  display: grid;
+  gap: 0.25rem;
+}
+
 .flagged {
   color: var(--navy);
   background: var(--coral);
@@ -821,6 +700,11 @@ nav a.current-page {
 .flagged-caution {
   color: var(--navy);
   background: var(--yellow);
+}
+
+.flagged-mild {
+  color: var(--navy);
+  background: #ff9f1c;
 }
 
 .check-source {

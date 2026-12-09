@@ -1,6 +1,8 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import { getIngredientFlags, splitCompositeIngredients } from '../shared/ingredientKnowledge';
 import { HouseholdEvent, HouseholdNotifier } from '../shared/householdNotifier';
+import { displayMemberName } from '../shared/displayName';
+import { AllergenFlagBars } from '../shared/allergenFlagBars';
 
 
 // Open Food Facts is occasionally flaky, so one retry is built in before
@@ -48,6 +50,24 @@ function splitIngredients(text) {
   return splitCompositeIngredients(text);
 }
 
+function parseIngredientStatement(text) {
+  let ingredientText = String(text || '').trim().replace(/^ingredients?(?:\s+list)?\s*:\s*/i, '');
+  const declares = [];
+  const containsPattern = /(?:^|[,.;]\s*)contains\s*:?\s*([^.;]+)/gi;
+  ingredientText = ingredientText.replace(containsPattern, (_match, names) => {
+    declares.push(...splitIngredients(names));
+    return ' ';
+  });
+  ingredientText = ingredientText
+    .replace(/(?:^|[,.;]\s*)may contain\b[^.;]*/gi, ' ')
+    .replace(/\b(?:manufactured|made|processed|packaged) in (?:a )?(?:facility|plant)\b[^.;]*/gi, '')
+    .replace(/\bsee (?:the )?package for (?:complete )?ingredients?\b/gi, '')
+    .trim();
+  const ingredients = splitIngredients(ingredientText)
+    .filter((name) => !/^(?:contains|may contain|allergen information|ingredients?)\s*:/i.test(name));
+  return { ingredients, declares };
+}
+
 function usdaToResult(item) {
   return {
     productId: item.id,
@@ -56,9 +76,7 @@ function usdaToResult(item) {
     brand: item.brand,
     serving: item.serving,
     ingredientStatement: item.ingredients || '',
-    ingredients: splitIngredients(item.ingredients),
-    traces: [],
-    declares: [],
+    ...parseIngredientStatement(item.ingredients),
     ingredientIds: [],
     nutrition: {
       sodiumMg: item.nutrition.sodiumMg ?? 0,
@@ -72,23 +90,12 @@ function usdaToResult(item) {
   };
 }
 
-function BottomTag({ name, flags, crossContact = false }) {
+function BottomTag({ name, flags }) {
   return (
-    <span>
+    <div className="lookup-bottom-tag">
       {name}
-      {flags.severe.length > 0 && (
-        <> <span className="flagged">{crossContact ? 'Severe cross-contact risk' : 'Severe allergy'} — {flags.severe.join(', ')}</span></>
-      )}
-      {flags.severe.length === 0 && flags.mild.length > 0 && (
-        <> <span className="flagged-caution">Mild allergy — {flags.mild.join(', ')}</span></>
-      )}
-      {flags.severe.length === 0 && flags.mild.length === 0 && flags.caution.length > 0 && (
-        <> <span className="flagged-caution">{crossContact ? 'Cross-contact caution' : 'Intolerance'} — {flags.caution.join(', ')}</span></>
-      )}
-      {flags.severe.length === 0 && flags.mild.length === 0 && flags.caution.length === 0 && flags.check.length > 0 && (
-        <> <span className="check-source">May hide allergens — {flags.check.join(', ')}</span></>
-      )}
-    </span>
+      <AllergenFlagBars ingredient={name} flags={flags} />
+    </div>
   );
 }
 
@@ -113,13 +120,10 @@ function ContainedIngredientList({ items }) {
   if (!items?.length) return null;
   return (
     <ul className="list-disc list-inside ml-4 text-sm">
-      {items.map(({ name, possible, flags }, index) => (
+      {items.map(({ name, flags }, index) => (
         <li key={`${name}-${index}`}>
-          {possible ? 'May contain' : 'Contains'} {name}
-          {flags.severe.length > 0 && ` — ${possible ? 'severe cross-contact risk' : 'severe allergy'} (${flags.severe.join(', ')})`}
-          {flags.mild.length > 0 && ` — mild allergy (${flags.mild.join(', ')})`}
-          {flags.caution.length > 0 && ` — ${possible ? 'cross-contact caution' : 'intolerance'} (${flags.caution.join(', ')})`}
-          {flags.check.length > 0 && ` — may hide allergens (${flags.check.join(', ')})`}
+          Contains {name}
+          <AllergenFlagBars ingredient={name} flags={flags} />
           <DietaryBadges dietary={flags.dietary} />
           <ContainedIngredientList items={flags.contained} />
         </li>
@@ -152,16 +156,6 @@ export function Lookup({ userName }) {
   const [attachBusy, setAttachBusy] = useState(false);
   const [attachMessage, setAttachMessage] = useState('');
   const [upc, setUpc] = useState('');
-  const [isCameraOpen, setIsCameraOpen] = useState(false);
-  const videoRef = useRef(null);
-  const cameraStreamRef = useRef(null);
-  const cameraFrameRef = useRef(null);
-
-  useEffect(() => () => {
-    if (cameraFrameRef.current) cancelAnimationFrame(cameraFrameRef.current);
-    cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
-  }, []);
-
   useEffect(() => {
     let active = true;
     async function loadAttachRecipes() {
@@ -200,16 +194,16 @@ export function Lookup({ userName }) {
 
   // Flag against the live household, same as the Dashboard: load my
   // first household's members and their profile allergens. If I have
-  // no household yet, fall back to just my own allergens. Refresh so a
-  // household change alert is accompanied by current Lookup flags.
+  // no household yet, fall back to just my own allergens. Refresh after
+  // account navigation so Lookup always uses the currently selected household.
   useEffect(() => {
     let active = true;
     async function loadMembers() {
       try {
         const meRes = await fetch('/api/user/me');
         const me = meRes.ok ? await meRes.json() : null;
-        const toMember = (email, allergens, mayContainLevel = 'Severe allergy', memberName = '') => ({
-          name: me && email === me.email && userName ? userName : memberName || email,
+        const toMember = (email, allergens, memberName = '') => ({
+          name: email === me?.email && userName ? userName : displayMemberName(email, memberName),
           severe: allergens
             .filter((a) => a.level === 'Severe allergy')
             .map((a) => a.name.toLowerCase()),
@@ -219,7 +213,6 @@ export function Lookup({ userName }) {
           caution: allergens
             .filter((a) => a.level === 'Intolerance')
             .map((a) => a.name.toLowerCase()),
-          mayContainLevel,
           preferences: allergens
             .filter((a) => a.level === 'Dietary preference')
             .map((a) => a.name.toLowerCase()),
@@ -234,15 +227,11 @@ export function Lookup({ userName }) {
           const allergensRes = await fetch(`/api/households/${selected.id}/allergens`);
           if (!allergensRes.ok) throw new Error(`Household allergen request failed: HTTP ${allergensRes.status}`);
           const memberAllergens = await allergensRes.json();
-          setFlagMembers(memberAllergens.map((m) => toMember(m.email, m.allergens, m.mayContainLevel, m.name)));
+          setFlagMembers(memberAllergens.map((m) => toMember(m.email, m.allergens, m.name)));
         } else if (me) {
-          const [myRes, contactRes] = await Promise.all([
-            fetch('/api/my/allergens'),
-            fetch('/api/my/may-contain-level'),
-          ]);
-          if (!myRes.ok || !contactRes.ok) throw new Error('Profile safety settings could not be loaded.');
-          const [myAllergens, contactData] = await Promise.all([myRes.json(), contactRes.json()]);
-          setFlagMembers([toMember(me.email, myAllergens, contactData.level)]);
+          const myRes = await fetch('/api/my/allergens');
+          if (!myRes.ok) throw new Error('Profile safety settings could not be loaded.');
+          setFlagMembers([toMember(me.email, await myRes.json(), me.name)]);
         } else {
           throw new Error('Could not identify the signed-in account');
         }
@@ -322,22 +311,13 @@ async function pickCandidate(candidate) {
   }
 }
 
-function stopCamera() {
-  if (cameraFrameRef.current) cancelAnimationFrame(cameraFrameRef.current);
-  cameraFrameRef.current = null;
-  cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
-  cameraStreamRef.current = null;
-  setIsCameraOpen(false);
-}
-
-async function handleUpcLookup(e, scannedValue) {
+async function handleUpcLookup(e) {
   e?.preventDefault();
-  const value = String(scannedValue ?? upc).trim();
+  const value = String(upc).trim();
   if (!/^\d{8,14}$/.test(value)) {
     setMessage('Enter a barcode containing 8 to 14 digits.');
     return;
   }
-  stopCamera();
   setIsSearching(true);
   setResult(null);
   setCandidates([]);
@@ -420,51 +400,6 @@ async function attachResultToRecipe(e) {
   }
 }
 
-async function startCameraScan() {
-  const Detector = window.BarcodeDetector;
-  if (!Detector || !navigator.mediaDevices?.getUserMedia) {
-    setMessage('Camera barcode scanning is not supported in this browser. Enter the barcode instead.');
-    return;
-  }
-  try {
-    const detector = new Detector({ formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e'] });
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: 'environment' } },
-      audio: false,
-    });
-    cameraStreamRef.current = stream;
-    videoRef.current.srcObject = stream;
-    await videoRef.current.play();
-    setMessage('');
-    setIsCameraOpen(true);
-
-    const scanFrame = async () => {
-      if (!cameraStreamRef.current || !videoRef.current) return;
-      try {
-        const codes = await detector.detect(videoRef.current);
-        const value = codes.find((code) => code.rawValue)?.rawValue;
-        if (value) {
-          setUpc(value);
-          handleUpcLookup(null, value);
-          return;
-        }
-      } catch (err) {
-        console.warn('Barcode detection failed:', err);
-        setMessage('Could not read a barcode from the camera. Enter it manually or try again.');
-        stopCamera();
-        return;
-      }
-      cameraFrameRef.current = requestAnimationFrame(scanFrame);
-    };
-    cameraFrameRef.current = requestAnimationFrame(scanFrame);
-  } catch (err) {
-    console.warn('Camera access failed:', err);
-    setMessage(`Could not open the camera (${err.name}: ${err.message}). You can enter the barcode instead.`);
-    stopCamera();
-  }
-}
-
-
   const allFlags = result
   ? result.ingredients.map((name) => {
       const info = result.ingredientInfo ? result.ingredientInfo[name] : null;
@@ -484,15 +419,11 @@ async function startCameraScan() {
 
 
   const severeNames = [...new Set(allFlags.flatMap((f) => f.flags.severe))];
-  const mildNames = [...new Set(allFlags.flatMap((f) => f.flags.mild))];
   const cautionNames = [...new Set(allFlags.flatMap((f) => f.flags.caution))];
   const checkNames = [...new Set(allFlags.flatMap((f) => f.flags.check))];
   const dietaryMismatchNames = [...new Set(allFlags.flatMap((f) => f.flags.dietary.mismatch))];
   const dietaryUnknownNames = [...new Set(allFlags.flatMap((f) => f.flags.dietary.unknown))];
   const hasProfileAllergens = flagMembers.some((member) => member.severe.length > 0 || member.mild.length > 0 || member.caution.length > 0);
-  const traceFlags = result && result.traces
-    ? result.traces.map((name) => ({ name, flags: getIngredientFlags(name, { members: flagMembers, crossContact: true }) }))
-    : [];
   const declareFlags = result && result.declares
     ? result.declares.map((name) => ({ name, flags: getIngredientFlags(name, { members: flagMembers}) }))
     : [];
@@ -558,30 +489,12 @@ async function startCameraScan() {
               aria-describedby="food-upc-help"
             />
             <p id="food-upc-help" className="text-sm italic">
-              Enter the digits printed below a packaged food’s barcode (8 to 14 digits), or scan with your camera.
+              Enter the digits printed below a packaged food’s barcode (8 to 14 digits).
             </p>
-            <div className="flex flex-wrap gap-2">
-              <button type="submit" className="btn btn-primary" disabled={isSearching}>
-                Look up barcode
-              </button>
-              {isCameraOpen ? (
-                <button type="button" className="btn btn-secondary" onClick={stopCamera}>
-                  Stop camera
-                </button>
-              ) : (
-                <button type="button" className="btn btn-secondary" onClick={startCameraScan}>
-                  Scan with camera
-                </button>
-              )}
-            </div>
+            <button type="submit" className="btn btn-primary self-start" disabled={isSearching}>
+              Look up barcode
+            </button>
           </form>
-          <video
-            ref={videoRef}
-            className={isCameraOpen ? 'w-full max-h-64 rounded' : 'hidden'}
-            aria-label="Camera view for scanning a product barcode"
-            muted
-            playsInline
-          />
         </section>
       </div>
 
@@ -632,21 +545,12 @@ async function startCameraScan() {
                             : '—'}
                       {flags.entry && flags.entry.partOf && <> &mdash; part of: {flags.entry.partOf.join(', ')}</>}
                       {flags.entry && flags.entry.contains && <> &mdash; contains: {flags.entry.contains.join(', ')}</>}
-                      {flags.entry && flags.entry.mayContain && <> &mdash; may contain: {flags.entry.mayContain.join(', ')}</>}
                       <ContainedIngredientList items={flags.contained} />
                     </td>
                     <td className="py-1">
-                      {flags.severe.length > 0 ? (
-                        <span className="flagged">Severe allergy &mdash; {flags.severe.join(', ')}</span>
-                      ) : flags.mild.length > 0 ? (
-                        <span className="flagged-caution">Mild allergy &mdash; {flags.mild.join(', ')}</span>
-                      ) : flags.caution.length > 0 ? (
-                        <span className="flagged-caution">Intolerance &mdash; {flags.caution.join(', ')}</span>
-                      ) : flags.check.length > 0 ? (
-                        <span className="check-source">May hide allergens &mdash; {flags.check.join(', ')}</span>
-                      ) : (
-                        allergenLoadState === 'loaded' && hasProfileAllergens ? 'None' : 'Not checked'
-                      )}
+                      {flags.severe.length > 0 || flags.mild.length > 0 || flags.caution.length > 0 || flags.check.length > 0
+                        ? <AllergenFlagBars ingredient={name} flags={flags} />
+                        : allergenLoadState === 'loaded' && hasProfileAllergens ? 'None' : 'Not checked'}
                     </td>
                     <td className="py-1"><DietaryBadges dietary={flags.dietary} /></td>
                   </tr>
@@ -655,9 +559,6 @@ async function startCameraScan() {
             </table>
           </div>
 
-          {severeNames.length > 0 && <p>Not safe for: {severeNames.join(', ')} (severe allergy).</p>}
-          {mildNames.length > 0 && <p>Contains ingredients flagged for mild allergy: {mildNames.join(', ')}.</p>}
-          {cautionNames.length > 0 && <p>Intolerance for: {cautionNames.join(', ')}. <span className="substitute">Suggested substitute: remove or swap the intolerance ingredients above.</span></p>}
           {allergenLoadState === 'loaded' && hasProfileAllergens && severeNames.length === 0 && cautionNames.length === 0 && checkNames.length === 0 && dietaryMismatchNames.length === 0 && dietaryUnknownNames.length === 0 && (
             <p>No household allergy or dietary conflicts found in the listed ingredients.</p>
           )}
@@ -669,37 +570,16 @@ async function startCameraScan() {
             <p role="status">Household allergens could not be loaded. This food has not been checked against your profiles.</p>
           )}
           {declareFlags.length > 0 && (
-            <p>
-              Label declares:{' '}
-              {declareFlags.map(({ name, flags }, i) => (
-                <span key={name}>
-                  {i > 0 && ', '}
-                  <BottomTag name={name} flags={flags} />
-                </span>
-              ))}
-            </p>
-          )}
-          {traceFlags.length > 0 && (
-            <p>
-              May contain (cross-contact):{' '}
-              {traceFlags.map(({ name, flags }, i) => (
-                <span key={name}>
-                  {i > 0 && ', '}
-                  <BottomTag name={name} flags={flags} crossContact />
-                </span>
-              ))}
-            </p>
+            <section className="lookup-declared-flags">
+              <p>Label declares:</p>
+              {declareFlags.map(({ name, flags }) => <BottomTag key={name} name={name} flags={flags} />)}
+            </section>
           )}
           {colourRows.length > 0 && (
-            <p>
-              Colours:{' '}
-              {colourRows.map(({ name, flags }, i) => (
-                <span key={name}>
-                  {i > 0 && ', '}
-                  <BottomTag name={name} flags={flags} />
-                </span>
-              ))}
-            </p>
+            <section className="lookup-declared-flags">
+              <p>Colours:</p>
+              {colourRows.map(({ name, flags }) => <BottomTag key={name} name={name} flags={flags} />)}
+            </section>
           )}
 
           {nutrition && <div className="mt-2 pt-2 border-t border-[var(--navy)]/10">
