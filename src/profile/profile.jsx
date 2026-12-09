@@ -242,8 +242,10 @@ export function Profile({ userName }) {
         setAllergenSaveMessage('Allergy and restriction changes saved.');
         if (isProfileChange) {
           if (households.length > 0 && HouseholdNotifier.socket.readyState === WebSocket.OPEN) {
-            HouseholdNotifier.broadcastEvent(userName || 'You', HouseholdEvent.AllergensChanged, {
-              householdId: households[0].id,
+            households.forEach((household) => {
+              HouseholdNotifier.broadcastEvent(userName || 'You', HouseholdEvent.AllergensChanged, {
+                householdId: household.id,
+              });
             });
           } else if (households.length > 0) {
             console.warn('Allergen changes were saved, but the live household notification could not be sent because the WebSocket is not connected.');

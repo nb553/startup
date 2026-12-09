@@ -15,15 +15,20 @@ export function Login({ setUserName }) {
       return;
     }
 
+    const rememberedEmail = localStorage.getItem('userEmail') || '';
+    const rememberedName = rememberedEmail.toLowerCase() === email.trim().toLowerCase()
+      ? localStorage.getItem('userName') || ''
+      : '';
+
     const res = await fetch('/api/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify({ email, password, name: rememberedName }),
     });
 
     if (res.ok) {
-      const existingName = localStorage.getItem('userName');
-      const displayName = existingName || email.split('@')[0];
+      const account = await res.json();
+      const displayName = account.name || rememberedName || email.split('@')[0];
       localStorage.setItem('userName', displayName);
       localStorage.setItem('userEmail', email);
       setUserName(displayName);

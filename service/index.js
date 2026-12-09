@@ -89,9 +89,9 @@ apiRouter.post('/auth/create', async (req, res) => {
   if (await DB.getUser(req.body.email)) {
     res.status(409).send({ msg: 'Existing user' });
   } else {
-    const user = await createUser(req.body.email, req.body.password);
+    const user = await createUser(req.body.email, req.body.password, req.body.name);
     setAuthCookie(res, user.token);
-    res.send({ email: user.email });
+    res.send({ email: user.email, name: user.name || '' });
   }
 });
 
@@ -104,10 +104,13 @@ apiRouter.post('/auth/login', async (req, res) => {
   const user = await DB.getUser(req.body.email);
   if (user) {
     if (await bcrypt.compare(req.body.password, user.password)) {
+      if (typeof req.body.name === 'string' && req.body.name.trim()) {
+        user.name = req.body.name.trim();
+      }
       user.token = uuid.v4();
       await DB.updateUser(user);
       setAuthCookie(res, user.token);
-      res.send({ email: user.email });
+      res.send({ email: user.email, name: user.name || '' });
       return;
     }
   }
@@ -137,7 +140,7 @@ const verifyAuth = async (req, res, next) => {
 
 // GetMe: return the authenticated user (requires an auth token)
 apiRouter.get('/user/me', verifyAuth, (req, res) => {
-  res.send({ email: req.user.email });
+  res.send({ email: req.user.email, name: req.user.name || '' });
 });
 
 // Get my allergen list
@@ -631,6 +634,7 @@ apiRouter.get('/households/:id/allergens', verifyAuth, async (req, res) => {
     const user = await DB.getUser(email);
     members.push({
       email,
+      name: user?.name || email,
       allergens: user ? user.allergens : [],
       mayContainLevel: user?.mayContainLevel || 'Severe allergy',
     });
@@ -655,9 +659,18 @@ apiRouter.post('/households/:id/recipes', verifyAuth, async (req, res) => {
     res.status(403).send({ msg: 'Not a member of this household' });
     return;
   }
+  const forMemberEmail = typeof req.body.forMemberEmail === 'string' && req.body.forMemberEmail
+    ? req.body.forMemberEmail
+    : null;
+  if (forMemberEmail && !household.members.includes(forMemberEmail)) {
+    res.status(400).send({ msg: 'Choose a person who belongs to this household' });
+    return;
+  }
   const recipe = {
     id: uuid.v4(),
     name: req.body.name,
+    createdBy: req.user.email,
+    forMemberEmail,
     image: req.body.image || null,
     sodium: req.body.sodium || 0,
     calories: req.body.calories || 0,
@@ -665,6 +678,7 @@ apiRouter.post('/households/:id/recipes', verifyAuth, async (req, res) => {
     nutritionDetails: req.body.nutritionDetails || null,
     substitutes: Array.isArray(req.body.substitutes) ? req.body.substitutes : [],
     ingredientDecisions: Array.isArray(req.body.ingredientDecisions) ? req.body.ingredientDecisions : [],
+    ingredientProducts: Array.isArray(req.body.ingredientProducts) ? req.body.ingredientProducts : [],
     ingredients: req.body.ingredients,
   };
 
@@ -702,12 +716,36 @@ apiRouter.put('/households/:id/recipes/:recipeId', verifyAuth, async (req, res) 
     return;
   }
 
+  if (Object.prototype.hasOwnProperty.call(req.body, 'forMemberEmail')) {
+    const forMemberEmail = typeof req.body.forMemberEmail === 'string' && req.body.forMemberEmail
+      ? req.body.forMemberEmail
+      : null;
+    if (forMemberEmail && !household.members.includes(forMemberEmail)) {
+      res.status(400).send({ msg: 'Choose a person who belongs to this household' });
+      return;
+    }
+    recipe.forMemberEmail = forMemberEmail;
+  }
+
+  const previousIngredients = recipe.ingredients || [];
+  const nextIngredients = Array.isArray(req.body.ingredients) ? req.body.ingredients : previousIngredients;
+  const ingredientListChanged = previousIngredients.length !== nextIngredients.length
+    || nextIngredients.some((ingredient, index) => ingredient !== previousIngredients[index]);
   recipe.name = req.body.name;
-  recipe.ingredients = req.body.ingredients;
+  recipe.ingredients = nextIngredients;
   recipe.sodium = req.body.sodium;
   recipe.calories = req.body.calories;
   recipe.extraNutrition = req.body.extraNutrition;
   recipe.nutritionDetails = req.body.nutritionDetails;
+  if (Array.isArray(req.body.ingredientProducts)) {
+    if (req.body.ingredientProducts.length !== nextIngredients.length) {
+      res.status(400).send({ msg: 'Packaged product links must match the recipe ingredient lines' });
+      return;
+    }
+    recipe.ingredientProducts = req.body.ingredientProducts;
+  } else if (ingredientListChanged) {
+    recipe.ingredientProducts = Array(nextIngredients.length).fill(null);
+  }
   if (Array.isArray(req.body.ingredientDecisions)) {
     recipe.ingredientDecisions = req.body.ingredientDecisions;
   }
@@ -844,6 +882,12 @@ apiRouter.post('/households/:id/recipes/:recipeId/proposals/:proposalId/apply', 
     if (change.action === 'omit') return [];
     return [change.replacement];
   });
+  const ingredientProducts = recipe.ingredients.flatMap((_ingredient, index) => {
+    const change = byIndex.get(index);
+    if (!change || change.action === 'ignore') return [recipe.ingredientProducts?.[index] || null];
+    if (change.action === 'omit') return [];
+    return [null];
+  });
   if (ingredients.length === 0) {
     res.status(400).send({ msg: 'A recipe must keep at least one ingredient' });
     return;
@@ -873,6 +917,7 @@ apiRouter.post('/households/:id/recipes/:recipeId/proposals/:proposalId/apply', 
     proposalId: proposal.id,
   }));
   recipe.ingredients = ingredients;
+  recipe.ingredientProducts = ingredientProducts;
   recipe.ingredientDecisions = [
     ...(recipe.ingredientDecisions || []).filter((previous) =>
       !decisions.some((decision) => previous.ingredient === decision.ingredient)
@@ -1014,11 +1059,12 @@ app.use((_req, res) => {
   res.sendFile('index.html', { root: 'public' });
 });
 
-async function createUser(email, password) {
+async function createUser(email, password, name = '') {
   const passwordHash = await bcrypt.hash(password, 10);
 
   const user = {
     email: email,
+    name: typeof name === 'string' ? name.trim() : '',
     password: passwordHash,
     token: uuid.v4(),
     allergens: [],

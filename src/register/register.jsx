@@ -14,7 +14,7 @@ export function Register({ setUserName }) {
     const res = await fetch('/api/auth/create', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify({ email, password, name: fullName.trim() }),
     });
 
     if (res.ok) {

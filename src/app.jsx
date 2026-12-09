@@ -48,7 +48,8 @@ function AppContent() {
           throw new Error(`Could not load households (${householdsRes.status})`);
         }
         const households = await householdsRes.json();
-        const household = households[0];
+        const savedId = localStorage.getItem('selectedHouseholdId');
+        const household = households.find((item) => item.id === savedId) || households[0];
         if (!household) {
           if (!cancelled) setHouseholdMembers([]);
           return;
@@ -74,6 +75,7 @@ function AppContent() {
     fetch('/api/auth/logout', { method: 'DELETE' }).catch(() => {});
     localStorage.removeItem('userName');
     localStorage.removeItem('userEmail');
+    localStorage.removeItem('selectedHouseholdId');
     setUserName('');
     navigate('/');
   }
@@ -96,7 +98,7 @@ function AppContent() {
                 {householdMembers.map((member, index) => {
                   const email = member.email || '';
                   const accountEmail = localStorage.getItem('userEmail');
-                  const label = email === accountEmail && userName ? userName : email;
+                  const label = email === accountEmail && userName ? userName : member.name || email;
                   const initials = (label || email)
                     .split(/[\s@._-]+/)
                     .filter(Boolean)
@@ -118,7 +120,6 @@ function AppContent() {
           </div>
           <nav>
             <ul className="flex flex-wrap gap-4 list-none p-0 m-0">
-              <li><NavLink to="/" end className={({ isActive }) => (isActive ? 'current-page' : '')}>Home</NavLink></li>
               <li><NavLink to="/dashboard" className={({ isActive }) => (isActive ? 'current-page' : '')}>Dashboard</NavLink></li>
               <li><NavLink to="/profile" className={({ isActive }) => (isActive ? 'current-page' : '')}>Profile</NavLink></li>
               <li><NavLink to="/lookup" className={({ isActive }) => (isActive ? 'current-page' : '')}>Lookup</NavLink></li>
@@ -128,7 +129,7 @@ function AppContent() {
         </header>
 
         <Routes>
-          <Route path='/' element={<Login setUserName={setUserName} />} exact />
+          <Route path='/' element={userName ? <Navigate to="/dashboard" replace /> : <Login setUserName={setUserName} />} exact />
           <Route
             path='/dashboard'
             element={
