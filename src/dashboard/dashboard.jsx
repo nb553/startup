@@ -550,7 +550,7 @@ function RecipeCard({ versions, householdName, members, profilesLoaded, goals, c
           const changeSummary = proposal.changes.map((change) => change.action === 'replace'
             ? `replace ${change.ingredient} with ${change.replacement}`
             : change.action === 'omit' ? `omit ${change.ingredient}` : `keep ${change.ingredient}`).join('; ');
-            const proposalDecisions = (recipe.ingredientDecisions || [])
+            const proposalDecisions = appliedIngredientDecisions
               .filter((decision) => decision.proposalId === proposal.id);
             const proposalRendered = proposal.changes.every((change) => proposalDecisions.some((decision) =>
               decision.ingredient === change.ingredient
